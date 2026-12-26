@@ -559,10 +559,9 @@ void player_poll(Player *p)
                 double v = 0;
                 if (prop->format == MPV_FORMAT_DOUBLE && prop->data)
                     v = *(double *)prop->data;
-                if (v != p->time_pos) {
-                    p->time_pos = v;
-                    changed = 1;
-                }
+                /* Position updates happen many times per second; the app's
+                 * UI tick decides when a redraw is actually needed. */
+                p->time_pos = v;
             } else if (strcmp(prop->name, "duration") == 0) {
                 double v = -1.0;
                 if (prop->format == MPV_FORMAT_DOUBLE && prop->data)

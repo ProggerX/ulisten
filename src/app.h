@@ -55,6 +55,9 @@ typedef struct App {
     Lyrics lyrics;
     uint64_t lyrics_req_id;
     int lyrics_loading;
+
+    long ui_last_sec;
+    int ui_last_lyric_line;
 } App;
 
 int app_init(App *app, const char *theme_path);
@@ -72,6 +75,9 @@ void app_set_repeat(App *app, int on);
 void app_toggle_repeat(App *app);
 void app_set_single(App *app, int on);
 void app_toggle_single(App *app);
+int app_set_lyrics_enabled(App *app, int on);
+int app_set_cover_enabled(App *app, int on);
+int app_save_config(App *app);
 void app_play(App *app);
 void app_pause(App *app);
 void app_toggle_pause(App *app);

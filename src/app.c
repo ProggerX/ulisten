@@ -3,11 +3,13 @@
 #include <cairo.h>
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -78,11 +80,8 @@ static int parse_bool_setting(const char *s)
     return -1;
 }
 
-static void load_config(App *app)
+static char *config_file_path(void)
 {
-    app->lyrics_enabled = 1;
-    app->cover_enabled = 1;
-
     const char *xdg = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
     char *path = NULL;
@@ -93,6 +92,15 @@ static void load_config(App *app)
         if (asprintf(&path, "%s/.config/ulisten/config", home) < 0)
             path = NULL;
     }
+    return path;
+}
+
+static void load_config(App *app)
+{
+    app->lyrics_enabled = 1;
+    app->cover_enabled = 1;
+
+    char *path = config_file_path();
     if (path && access(path, R_OK) == 0) {
         size_t len = 0;
         char *data = read_file(path, &len);
@@ -145,6 +153,147 @@ static void load_config(App *app)
         if (b >= 0)
             app->cover_enabled = b;
     }
+}
+
+static void mkdir_p(const char *dir)
+{
+    if (!dir || !dir[0])
+        return;
+    char *tmp = xstrdup0(dir);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0755);
+    free(tmp);
+}
+
+static void buf_append(char **buf, size_t *len, size_t *cap, const char *s,
+                       size_t n)
+{
+    if (*len + n + 1 > *cap) {
+        size_t ncap = *cap ? *cap * 2 : 256;
+        while (ncap < *len + n + 1)
+            ncap *= 2;
+        char *p = realloc(*buf, ncap);
+        if (!p)
+            abort();
+        *buf = p;
+        *cap = ncap;
+    }
+    if (n)
+        memcpy(*buf + *len, s, n);
+    *len += n;
+    (*buf)[*len] = '\0';
+}
+
+static void buf_append_str(char **buf, size_t *len, size_t *cap, const char *s)
+{
+    if (s)
+        buf_append(buf, len, cap, s, strlen(s));
+}
+
+int app_save_config(App *app)
+{
+    char *path = config_file_path();
+    if (!path) {
+        errno = ENOENT;
+        return -1;
+    }
+    char *slash = strrchr(path, '/');
+    if (slash) {
+        *slash = '\0';
+        mkdir_p(path);
+        *slash = '/';
+    }
+
+    size_t inlen = 0;
+    char *data = NULL;
+    if (access(path, R_OK) == 0)
+        data = read_file(path, &inlen);
+
+    char *out = NULL;
+    size_t olen = 0, ocap = 0;
+    int seen_lyrics = 0, seen_cover = 0;
+    char *p = data;
+    while (p && *p) {
+        char *nl = strchr(p, '\n');
+        size_t line_len = nl ? (size_t)(nl - p) : strlen(p);
+        char *line = malloc(line_len + 1);
+        if (!line)
+            abort();
+        memcpy(line, p, line_len);
+        line[line_len] = '\0';
+        char *trim = line;
+        while (*trim && isspace((unsigned char)*trim))
+            trim++;
+        size_t tlen = strlen(trim);
+        while (tlen > 0 && isspace((unsigned char)trim[tlen - 1]))
+            trim[--tlen] = '\0';
+        int handled = 0;
+        if (*trim && *trim != '#' && *trim != ';') {
+            char *eq = strchr(trim, '=');
+            if (eq) {
+                *eq = '\0';
+                char *key = trim;
+                size_t klen = strlen(key);
+                while (klen > 0 && isspace((unsigned char)key[klen - 1]))
+                    key[--klen] = '\0';
+                if (strcasecmp(key, "lyrics") == 0) {
+                    buf_append_str(&out, &olen, &ocap, "lyrics = ");
+                    buf_append_str(&out, &olen, &ocap,
+                                   app->lyrics_enabled ? "on" : "off");
+                    buf_append_str(&out, &olen, &ocap, "\n");
+                    seen_lyrics = 1;
+                    handled = 1;
+                } else if (strcasecmp(key, "cover") == 0) {
+                    buf_append_str(&out, &olen, &ocap, "cover = ");
+                    buf_append_str(&out, &olen, &ocap,
+                                   app->cover_enabled ? "on" : "off");
+                    buf_append_str(&out, &olen, &ocap, "\n");
+                    seen_cover = 1;
+                    handled = 1;
+                }
+            }
+        }
+        if (!handled) {
+            buf_append(&out, &olen, &ocap, p, line_len);
+            buf_append(&out, &olen, &ocap, "\n", 1);
+        }
+        free(line);
+        p = nl ? nl + 1 : NULL;
+    }
+    free(data);
+    if (!seen_lyrics) {
+        buf_append_str(&out, &olen, &ocap, "lyrics = ");
+        buf_append_str(&out, &olen, &ocap, app->lyrics_enabled ? "on" : "off");
+        buf_append_str(&out, &olen, &ocap, "\n");
+    }
+    if (!seen_cover) {
+        buf_append_str(&out, &olen, &ocap, "cover = ");
+        buf_append_str(&out, &olen, &ocap, app->cover_enabled ? "on" : "off");
+        buf_append_str(&out, &olen, &ocap, "\n");
+    }
+
+    FILE *fp = fopen(path, "wb");
+    if (!fp) {
+        free(out);
+        free(path);
+        return -1;
+    }
+    int bad = 0;
+    if (olen && fwrite(out, 1, olen, fp) != olen)
+        bad = 1;
+    if (fflush(fp) != 0 || ferror(fp))
+        bad = 1;
+    if (fclose(fp) != 0)
+        bad = 1;
+    free(out);
+    free(path);
+    return bad ? -1 : 0;
 }
 
 static void load_theme(App *app, const char *theme_path)
@@ -316,6 +465,34 @@ static void app_lyrics_tick(App *app)
             lyrics_free(&parsed);
         }
     }
+}
+
+int app_set_lyrics_enabled(App *app, int on)
+{
+    on = on ? 1 : 0;
+    app->lyrics_enabled = on;
+    if (!on) {
+        app_lyrics_clear(app);
+    } else if (app->current_url && app->player &&
+               player_state(app->player) != PLAYER_STOPPED) {
+        app_lyrics_start(app);
+    }
+    app->dirty = 1;
+    return app_save_config(app);
+}
+
+int app_set_cover_enabled(App *app, int on)
+{
+    on = on ? 1 : 0;
+    app->cover_enabled = on;
+    if (!on) {
+        app_cover_clear(app);
+    } else {
+        app->cover_attempts = 0;
+        app->cover_next_try_ms = 0;
+    }
+    app->dirty = 1;
+    return app_save_config(app);
 }
 
 static void app_report_send(App *app, const char *state, int state_code, double pos)
@@ -542,8 +719,16 @@ static void cb_pointer_axis(void *ud, double dx, double dy)
     ui_handle_pointer_axis(ud, dx, dy);
 }
 
+static void cb_pointer_leave(void *ud)
+{
+    ui_handle_pointer_leave(ud);
+}
+
 static void cb_drop_data(void *ud, const char *mime, const char *data, size_t len)
 {
+    /* The drop gesture ended; make sure no stale text-drag/resize pointer
+     * state carries over from before/around the drag-and-drop. */
+    ui_handle_pointer_leave(ud);
     app_drop_data(ud, mime, data, len);
 }
 
@@ -658,6 +843,8 @@ static void mpris_op_get_state(void *ud, MprisState *st)
 int app_init(App *app, const char *theme_path)
 {
     memset(app, 0, sizeof(*app));
+    app->ui_last_sec = -1;
+    app->ui_last_lyric_line = -1;
     load_config(app);
     playback_report_curl_init();
     tb_init(&app->text);
@@ -703,6 +890,7 @@ int app_init(App *app, const char *theme_path)
         .on_pointer_motion = cb_pointer_motion,
         .on_pointer_button = cb_pointer_button,
         .on_pointer_axis = cb_pointer_axis,
+        .on_pointer_leave = cb_pointer_leave,
         .on_drop_data = cb_drop_data,
         .on_paste_data = cb_paste_data,
         .on_resize = cb_resize,
@@ -1263,6 +1451,43 @@ void app_paste_data(App *app, const char *mime, const char *data, size_t len)
     app_text_changed(app);
 }
 
+/* Redraw only when a visible value (track time in whole seconds or the active
+ * synced lyrics line) actually changes instead of on every loop iteration. */
+static void app_ui_tick(App *app)
+{
+    if (!app || !app->player)
+        return;
+    if (player_state(app->player) == PLAYER_STOPPED) {
+        app->ui_last_sec = -1;
+        app->ui_last_lyric_line = -1;
+        return;
+    }
+    double pos = player_position(app->player);
+    if (!(pos >= 0))
+        pos = 0;
+    long sec = (long)pos;
+    if (sec != app->ui_last_sec) {
+        app->ui_last_sec = sec;
+        app->dirty = 1;
+    }
+    if (app->lyrics.synced && app->lyrics.count > 0) {
+        int64_t pos_ms = (int64_t)llround(pos * 1000.0);
+        int cur = -1;
+        for (size_t i = 0; i < app->lyrics.count; i++) {
+            if (app->lyrics.lines[i].time_ms <= pos_ms)
+                cur = (int)i;
+            else
+                break;
+        }
+        if (cur != app->ui_last_lyric_line) {
+            app->ui_last_lyric_line = cur;
+            app->dirty = 1;
+        }
+    } else if (app->ui_last_lyric_line != -1) {
+        app->ui_last_lyric_line = -1;
+    }
+}
+
 int app_run(App *app)
 {
     while (app->running) {
@@ -1270,6 +1495,7 @@ int app_run(App *app)
         app_report_tick(app);
         app_cover_tick(app);
         app_lyrics_tick(app);
+        app_ui_tick(app);
         ui_tick(app);
         mpris_update(app->mpris);
         if (app->dirty) {
@@ -1285,7 +1511,7 @@ int app_run(App *app)
         if (wl_window_prepare_read(app->window) < 0)
             break;
 
-        struct pollfd fds[4];
+        struct pollfd fds[6];
         int nfds = 0;
         int i_wl = nfds++;
         fds[i_wl] = (struct pollfd){ .fd = wl_window_fd(app->window), .events = POLLIN };
@@ -1303,6 +1529,12 @@ int app_run(App *app)
         if (paste_fd >= 0) {
             i_paste = nfds++;
             fds[i_paste] = (struct pollfd){ .fd = paste_fd, .events = POLLIN };
+        }
+        int i_drop = -1;
+        int drop_fd = wl_window_drop_fd(app->window);
+        if (drop_fd >= 0) {
+            i_drop = nfds++;
+            fds[i_drop] = (struct pollfd){ .fd = drop_fd, .events = POLLIN };
         }
 
         int pr = poll(fds, (nfds_t)nfds, timeout);
@@ -1324,12 +1556,12 @@ int app_run(App *app)
             player_poll(app->player);
         if (i_paste >= 0 && (fds[i_paste].revents & (POLLIN | POLLHUP)))
             wl_window_handle_paste_fd(app->window);
+        if (i_drop >= 0 && (fds[i_drop].revents & (POLLIN | POLLHUP)))
+            wl_window_handle_drop_fd(app->window);
         /* Drain pending bus work and flush replies/signals. */
         mpris_dispatch(app->mpris);
 
         wl_window_tick(app->window);
-        if (player_state(app->player) == PLAYER_PLAYING)
-            app->dirty = 1;
     }
     return 0;
 }

@@ -86,7 +86,9 @@ cover = off
 
 Environment variables `ULISTEN_LYRICS=0` and `ULISTEN_COVER=0` override the
 config file. If both are disabled, the bottom pane is hidden entirely and the
-playlist uses the full window.
+playlist uses the full window. The same settings can be toggled live from the
+right-click menu (`settings` -> checkboxes for `lyrics` and `cover`); toggling
+updates the config file in place.
 
 Embedded cover art from local files or HTTP streams is decoded by mpv
 (`audio-display=embedded-first`), drawn in the pane, and also exported as a PNG
@@ -143,7 +145,10 @@ Global shortcuts: `f`/`b` seek ±1s in NORMAL (ncmpcpp binds; `5f`/`5b` =
 selection, `Ctrl+A` select all, `Ctrl+Enter` play entry at cursor, `Ctrl+P`
 play/pause, `Ctrl+S` save, `Ctrl+Q` quit, `Alt+Left/Right` seek ±5s,
 `Alt+Up/Down` volume. Mouse: click `prev`/`play`/`next`, click/drag in text,
-wheel scroll.
+wheel scroll, right-click opens a flat context menu with `seek -5s`/`seek +5s`,
+`repeat`/`single` checkboxes, and `settings` (checkboxes for `lyrics`/`cover`
+that edit the config file). `Esc`, a right-click, or a click outside closes the
+menu.
 
 ### Themes
 

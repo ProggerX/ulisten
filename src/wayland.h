@@ -20,6 +20,7 @@ typedef struct {
     void (*on_pointer_motion)(void *ud, double x, double y);
     void (*on_pointer_button)(void *ud, uint32_t button, int pressed, double x, double y);
     void (*on_pointer_axis)(void *ud, double dx, double dy);
+    void (*on_pointer_leave)(void *ud);
     void (*on_drop_data)(void *ud, const char *mime, const char *data, size_t len);
     void (*on_paste_data)(void *ud, const char *mime, const char *data, size_t len);
     void (*on_resize)(void *ud, int width, int height);
@@ -48,5 +49,7 @@ void wl_window_copy(WlWindow *w, const char *text, size_t len);
 void wl_window_paste(WlWindow *w);
 int wl_window_paste_fd(const WlWindow *w);
 void wl_window_handle_paste_fd(WlWindow *w);
+int wl_window_drop_fd(const WlWindow *w);
+void wl_window_handle_drop_fd(WlWindow *w);
 
 #endif

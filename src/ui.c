@@ -16,6 +16,7 @@
 
 #define UI_FONT "monospace 11"
 #define BTN_LEFT 0x110
+#define BTN_RIGHT 0x111
 
 typedef struct Rect {
     double x, y, w, h;
@@ -27,6 +28,39 @@ typedef enum {
     MODE_VISUAL,
     MODE_COMMAND,
 } UiMode;
+
+typedef enum {
+    MENU_CLOSED = 0,
+    MENU_MAIN,
+    MENU_SETTINGS,
+} MenuPage;
+
+enum {
+    MENU_ACT_NONE = 0,
+    MENU_ACT_SEEK_BACK,
+    MENU_ACT_SEEK_FWD,
+    MENU_ACT_REPEAT,
+    MENU_ACT_SINGLE,
+    MENU_ACT_SETTINGS,
+    MENU_ACT_BACK,
+    MENU_ACT_LYRICS,
+    MENU_ACT_COVER,
+};
+
+typedef struct MenuItem {
+    const char *label;
+    int action;
+    int checkbox;
+} MenuItem;
+
+typedef struct MenuLayout {
+    Rect panel;
+    Rect items[8];
+    int n;
+    int pad;
+    int row_h;
+    int box;
+} MenuLayout;
 
 struct Ui {
     App *app;
@@ -61,6 +95,16 @@ struct Ui {
     int lyrics_pt;
     double lyrics_scroll;
     double lyrics_scroll_max;
+    PangoLayout **lyric_lays;
+    int *lyric_heights;
+    size_t lyric_lay_count;
+    double lyric_lay_w;
+    int lyric_lay_pt;
+
+    int menu_page; /* MenuPage */
+    int menu_hover;
+    double menu_x;
+    double menu_y;
 
     UiMode mode;
     char pending_op; /* 'g', 'd', 'y' */
@@ -126,6 +170,154 @@ void ui_tick(App *app)
         ui->message_until_ms = 0;
         app->dirty = 1;
     }
+}
+
+static int rect_contains(const Rect *r, double x, double y)
+{
+    return x >= r->x && x <= r->x + r->w && y >= r->y && y <= r->y + r->h;
+}
+
+static const MenuItem menu_main_items[] = {
+    {"seek -5s", MENU_ACT_SEEK_BACK, 0},
+    {"seek +5s", MENU_ACT_SEEK_FWD, 0},
+    {"repeat", MENU_ACT_REPEAT, 1},
+    {"single", MENU_ACT_SINGLE, 1},
+    {"settings >", MENU_ACT_SETTINGS, 0},
+};
+
+static const MenuItem menu_settings_items[] = {
+    {"< back", MENU_ACT_BACK, 0},
+    {"lyrics", MENU_ACT_LYRICS, 1},
+    {"cover", MENU_ACT_COVER, 1},
+};
+
+static int menu_is_open(const Ui *ui)
+{
+    return ui && ui->menu_page != MENU_CLOSED;
+}
+
+static void menu_close(Ui *ui)
+{
+    if (!ui)
+        return;
+    ui->menu_page = MENU_CLOSED;
+    ui->menu_hover = -1;
+}
+
+static const MenuItem *menu_items(const Ui *ui, int *n)
+{
+    if (ui->menu_page == MENU_SETTINGS) {
+        *n = (int)(sizeof(menu_settings_items) / sizeof(menu_settings_items[0]));
+        return menu_settings_items;
+    }
+    *n = (int)(sizeof(menu_main_items) / sizeof(menu_main_items[0]));
+    return menu_main_items;
+}
+
+static void menu_layout(App *app, MenuLayout *ml)
+{
+    Ui *ui = app->ui;
+    int n = 0;
+    const MenuItem *items = menu_items(ui, &n);
+    int win_w = app->window ? wl_window_width(app->window) : 0;
+    int win_h = app->window ? wl_window_height(app->window) : 0;
+    int pad = 4;
+    int row_h = ui->line_h + 4;
+    int box = 10;
+    int gap = 8;
+    int need_box = 0;
+    size_t max_len = 0;
+    for (int i = 0; i < n; i++) {
+        if (items[i].checkbox)
+            need_box = 1;
+        size_t l = strlen(items[i].label);
+        if (l > max_len)
+            max_len = l;
+    }
+    int w = pad * 2 + (int)max_len * ui->char_w +
+            (need_box ? gap + box : 0);
+    if (w < 80)
+        w = 80;
+    int h = pad * 2 + n * row_h;
+    int x = (int)llround(ui->menu_x);
+    int y = (int)llround(ui->menu_y);
+    int margin = ui->margin;
+    if (x + w > win_w - margin)
+        x = win_w - margin - w;
+    if (y + h > win_h - margin)
+        y = win_h - margin - h;
+    if (x < margin)
+        x = margin;
+    if (y < margin)
+        y = margin;
+    ml->panel = (Rect){ (double)x, (double)y, (double)w, (double)h };
+    ml->n = n;
+    ml->pad = pad;
+    ml->row_h = row_h;
+    ml->box = box;
+    for (int i = 0; i < n; i++) {
+        ml->items[i] = (Rect){ (double)x + 1, (double)(y + pad + i * row_h),
+                               (double)w - 2, (double)row_h };
+    }
+}
+
+static int menu_item_at(const MenuLayout *ml, double x, double y)
+{
+    for (int i = 0; i < ml->n; i++) {
+        if (rect_contains(&ml->items[i], x, y))
+            return i;
+    }
+    return -1;
+}
+
+static void menu_activate(App *app, int action)
+{
+    Ui *ui = app->ui;
+    switch (action) {
+    case MENU_ACT_SEEK_BACK:
+        menu_close(ui);
+        app_seek_relative(app, -5.0);
+        break;
+    case MENU_ACT_SEEK_FWD:
+        menu_close(ui);
+        app_seek_relative(app, 5.0);
+        break;
+    case MENU_ACT_REPEAT:
+        app_toggle_repeat(app);
+        break;
+    case MENU_ACT_SINGLE:
+        app_toggle_single(app);
+        break;
+    case MENU_ACT_SETTINGS: {
+        MenuLayout ml;
+        menu_layout(app, &ml);
+        ui->menu_x = ml.panel.x;
+        ui->menu_y = ml.panel.y;
+        ui->menu_page = MENU_SETTINGS;
+        ui->menu_hover = -1;
+        break;
+    }
+    case MENU_ACT_BACK: {
+        MenuLayout ml;
+        menu_layout(app, &ml);
+        ui->menu_x = ml.panel.x;
+        ui->menu_y = ml.panel.y;
+        ui->menu_page = MENU_MAIN;
+        ui->menu_hover = -1;
+        break;
+    }
+    case MENU_ACT_LYRICS:
+        if (app_set_lyrics_enabled(app, !app->lyrics_enabled) != 0)
+            set_message(app, 1, "E: cannot write config");
+        break;
+    case MENU_ACT_COVER:
+        if (app_set_cover_enabled(app, !app->cover_enabled) != 0)
+            set_message(app, 1, "E: cannot write config");
+        break;
+    default:
+        break;
+    }
+    app->dirty = 1;
 }
 
 static void set_color(cairo_t *cr, uint32_t rgb)
@@ -202,6 +394,68 @@ static void layout_set_line(Ui *ui, const char *text, size_t len)
     pango_layout_set_width(ui->layout, -1);
     pango_layout_set_ellipsize(ui->layout, PANGO_ELLIPSIZE_NONE);
     pango_layout_set_text(ui->layout, text ? text : "", (int)len);
+}
+
+static int menu_item_checked(const App *app, int action)
+{
+    switch (action) {
+    case MENU_ACT_REPEAT: return app->repeat;
+    case MENU_ACT_SINGLE: return app->single;
+    case MENU_ACT_LYRICS: return app->lyrics_enabled;
+    case MENU_ACT_COVER: return app->cover_enabled;
+    default: return 0;
+    }
+}
+
+static void draw_menu(App *app, cairo_t *cr)
+{
+    Ui *ui = app->ui;
+    if (!menu_is_open(ui))
+        return;
+    Theme *t = &app->theme;
+    MenuLayout ml;
+    menu_layout(app, &ml);
+    int n = 0;
+    const MenuItem *items = menu_items(ui, &n);
+
+    set_color(cr, t->base[2]);
+    cairo_rectangle(cr, ml.panel.x, ml.panel.y, ml.panel.w, ml.panel.h);
+    cairo_fill(cr);
+    set_color(cr, t->base[1]);
+    cairo_rectangle(cr, ml.panel.x + 1, ml.panel.y + 1,
+                    ml.panel.w - 2, ml.panel.h - 2);
+    cairo_fill(cr);
+
+    for (int i = 0; i < n; i++) {
+        Rect *r = &ml.items[i];
+        int hover = i == ui->menu_hover;
+        if (hover) {
+            set_color(cr, t->base[2]);
+            cairo_rectangle(cr, r->x, r->y, r->w, r->h);
+            cairo_fill(cr);
+        }
+        layout_set_line(ui, items[i].label, strlen(items[i].label));
+        int tw = 0, th = 0;
+        pango_layout_get_pixel_size(ui->layout, &tw, &th);
+        set_color(cr, hover ? t->base[13] : t->base[5]);
+        cairo_move_to(cr, r->x + ml.pad, r->y + (r->h - th) / 2.0);
+        pango_cairo_show_layout(cr, ui->layout);
+        if (items[i].checkbox) {
+            int bx = (int)(r->x + r->w - ml.pad - ml.box);
+            int by = (int)(r->y + (r->h - ml.box) / 2.0);
+            set_color(cr, t->base[3]);
+            cairo_rectangle(cr, bx, by, ml.box, ml.box);
+            cairo_fill(cr);
+            set_color(cr, t->base[1]);
+            cairo_rectangle(cr, bx + 1, by + 1, ml.box - 2, ml.box - 2);
+            cairo_fill(cr);
+            if (menu_item_checked(app, items[i].action)) {
+                set_color(cr, t->base[13]);
+                cairo_rectangle(cr, bx + 2, by + 2, ml.box - 4, ml.box - 4);
+                cairo_fill(cr);
+            }
+        }
+    }
 }
 
 static void line_bounds(App *app, size_t line, const char **text, size_t *len,
@@ -406,21 +660,35 @@ static void draw_lyrics_pane(App *app, Ui *ui, cairo_t *cr,
     }
 
     size_t n = app->lyrics.count;
-    PangoLayout **lays = calloc(n, sizeof(*lays));
-    int *heights = calloc(n, sizeof(*heights));
-    if (!lays || !heights)
-        abort();
-    for (size_t i = 0; i < n; i++) {
-        PangoLayout *ly = pango_layout_new(ui->pctx);
-        pango_layout_set_font_description(ly, ui->lyrics_font);
-        pango_layout_set_width(ly, (int)(w * PANGO_SCALE));
-        pango_layout_set_wrap(ly, PANGO_WRAP_WORD_CHAR);
-        pango_layout_set_text(ly, app->lyrics.lines[i].text, -1);
-        int tw = 0, th = 0;
-        pango_layout_get_pixel_size(ly, &tw, &th);
-        lays[i] = ly;
-        heights[i] = th > 0 ? th : 1;
+    if (!ui->lyric_lays || ui->lyric_lay_count != n ||
+        ui->lyric_lay_w != w || ui->lyric_lay_pt != pt) {
+        for (size_t i = 0; i < ui->lyric_lay_count; i++) {
+            if (ui->lyric_lays[i])
+                g_object_unref(ui->lyric_lays[i]);
+        }
+        free(ui->lyric_lays);
+        free(ui->lyric_heights);
+        ui->lyric_lays = calloc(n, sizeof(*ui->lyric_lays));
+        ui->lyric_heights = calloc(n, sizeof(*ui->lyric_heights));
+        if (!ui->lyric_lays || !ui->lyric_heights)
+            abort();
+        for (size_t i = 0; i < n; i++) {
+            PangoLayout *ly = pango_layout_new(ui->pctx);
+            pango_layout_set_font_description(ly, ui->lyrics_font);
+            pango_layout_set_width(ly, (int)(w * PANGO_SCALE));
+            pango_layout_set_wrap(ly, PANGO_WRAP_WORD_CHAR);
+            pango_layout_set_text(ly, app->lyrics.lines[i].text, -1);
+            int tw = 0, th = 0;
+            pango_layout_get_pixel_size(ly, &tw, &th);
+            ui->lyric_lays[i] = ly;
+            ui->lyric_heights[i] = th > 0 ? th : 1;
+        }
+        ui->lyric_lay_count = n;
+        ui->lyric_lay_w = w;
+        ui->lyric_lay_pt = pt;
     }
+    PangoLayout **lays = ui->lyric_lays;
+    int *heights = ui->lyric_heights;
 
     int current = -1;
     if (app->lyrics.synced && app->player) {
@@ -509,17 +777,30 @@ static void draw_lyrics_pane(App *app, Ui *ui, cairo_t *cr,
         }
     }
     cairo_restore(cr);
+}
 
-    for (size_t i = 0; i < n; i++)
-        g_object_unref(lays[i]);
-    free(lays);
-    free(heights);
+static void clear_lyric_cache(Ui *ui)
+{
+    if (!ui)
+        return;
+    for (size_t i = 0; i < ui->lyric_lay_count; i++) {
+        if (ui->lyric_lays[i])
+            g_object_unref(ui->lyric_lays[i]);
+    }
+    free(ui->lyric_lays);
+    free(ui->lyric_heights);
+    ui->lyric_lays = NULL;
+    ui->lyric_heights = NULL;
+    ui->lyric_lay_count = 0;
+    ui->lyric_lay_w = 0;
+    ui->lyric_lay_pt = 0;
 }
 
 void ui_free(Ui *ui)
 {
     if (!ui)
         return;
+    clear_lyric_cache(ui);
     free(ui->message);
     free(ui->yank);
     if (ui->lyrics_layout)
@@ -581,7 +862,9 @@ void ui_reset_lyrics_scroll(App *app)
 {
     if (!app || !app->ui)
         return;
-    app->ui->lyrics_scroll = 0;
+    Ui *ui = app->ui;
+    ui->lyrics_scroll = 0;
+    clear_lyric_cache(ui);
     app->dirty = 1;
 }
 
@@ -598,6 +881,10 @@ void ui_reset_view(App *app)
     ui->count = 0;
     ui->cmd_len = 0;
     ui->cmd[0] = '\0';
+    ui->dragging = 0;
+    ui->pointer_down = 0;
+    ui->resizing_pane = 0;
+    menu_close(ui);
     clear_message(app);
     app->dirty = 1;
 }
@@ -898,6 +1185,8 @@ void ui_draw(App *app)
         }
         cairo_restore(cr);
     }
+
+    draw_menu(app, cr);
 
     wl_window_end_frame(app->window, cr);
 }
@@ -1572,11 +1861,6 @@ static void set_cursor_from_point(App *app, double x, double y, int extend)
     app->dirty = 1;
 }
 
-static int rect_contains(const Rect *r, double x, double y)
-{
-    return x >= r->x && x <= r->x + r->w && y >= r->y && y <= r->y + r->h;
-}
-
 void ui_handle_pointer_button(App *app, uint32_t button, int pressed, double x, double y)
 {
     Ui *ui = app->ui;
@@ -1584,14 +1868,48 @@ void ui_handle_pointer_button(App *app, uint32_t button, int pressed, double x, 
         return;
     ui->pointer_x = x;
     ui->pointer_y = y;
+    if (pressed && button == BTN_RIGHT) {
+        if (menu_is_open(ui)) {
+            menu_close(ui);
+        } else {
+            ui->dragging = 0;
+            ui->pointer_down = 0;
+            ui->resizing_pane = 0;
+            ui->menu_page = MENU_MAIN;
+            ui->menu_hover = -1;
+            ui->menu_x = x;
+            ui->menu_y = y;
+        }
+        app->dirty = 1;
+        return;
+    }
+    if (menu_is_open(ui)) {
+        if (pressed && button == BTN_LEFT) {
+            MenuLayout ml;
+            menu_layout(app, &ml);
+            int idx = menu_item_at(&ml, x, y);
+            if (idx >= 0) {
+                int n = 0;
+                const MenuItem *items = menu_items(ui, &n);
+                if (idx < n)
+                    menu_activate(app, items[idx].action);
+            } else {
+                menu_close(ui);
+                app->dirty = 1;
+            }
+        }
+        return;
+    }
     if (pressed) {
         if (y < ui->bar_h) {
-            if (rect_contains(&ui->btn_prev, x, y)) {
-                app_prev(app);
-            } else if (rect_contains(&ui->btn_play, x, y)) {
-                app_toggle_pause(app);
-            } else if (rect_contains(&ui->btn_next, x, y)) {
-                app_next(app);
+            if (button == BTN_LEFT) {
+                if (rect_contains(&ui->btn_prev, x, y)) {
+                    app_prev(app);
+                } else if (rect_contains(&ui->btn_play, x, y)) {
+                    app_toggle_pause(app);
+                } else if (rect_contains(&ui->btn_next, x, y)) {
+                    app_next(app);
+                }
             }
             return;
         }
@@ -1629,6 +1947,16 @@ void ui_handle_pointer_motion(App *app, double x, double y)
         return;
     ui->pointer_x = x;
     ui->pointer_y = y;
+    if (menu_is_open(ui)) {
+        MenuLayout ml;
+        menu_layout(app, &ml);
+        int hover = menu_item_at(&ml, x, y);
+        if (hover != ui->menu_hover) {
+            ui->menu_hover = hover;
+            app->dirty = 1;
+        }
+        return;
+    }
     if (ui->resizing_pane && ui->pointer_down) {
         int height = wl_window_height(app->window);
         double max_h = (double)height - ui->editor_top - 3.0 * ui->line_h;
@@ -1656,11 +1984,25 @@ void ui_handle_pointer_motion(App *app, double x, double y)
     }
 }
 
+void ui_handle_pointer_leave(App *app)
+{
+    Ui *ui = app ? app->ui : NULL;
+    if (!ui)
+        return;
+    ui->dragging = 0;
+    ui->pointer_down = 0;
+    ui->resizing_pane = 0;
+    if (menu_is_open(ui)) {
+        menu_close(ui);
+        app->dirty = 1;
+    }
+}
+
 void ui_handle_pointer_axis(App *app, double dx, double dy)
 {
     (void)dx;
     Ui *ui = app->ui;
-    if (!ui || dy == 0)
+    if (!ui || dy == 0 || menu_is_open(ui))
         return;
     double div = divider_y_pos(app);
     if (ui->pointer_y >= div) {
@@ -2287,6 +2629,14 @@ void ui_handle_key(App *app, uint32_t keysym, const char *text, uint32_t mods, i
     TextBuffer *tb = &app->text;
     int ctrl = (mods & WL_MOD_CTRL) != 0;
     int alt = (mods & WL_MOD_ALT) != 0;
+
+    if (menu_is_open(ui)) {
+        int was_escape = keysym == XKB_KEY_Escape;
+        menu_close(ui);
+        app->dirty = 1;
+        if (was_escape)
+            return;
+    }
 
     if (alt && !ctrl) {
         if (keysym == XKB_KEY_Left) {

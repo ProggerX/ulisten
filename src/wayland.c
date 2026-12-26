@@ -110,12 +110,14 @@ struct WlWindow {
     Offer *pending_offer;
     Offer *selection_offer;
     Offer *dnd_offer;
+    Offer *drop_offer;
     char *dnd_mime;
 
     struct wl_data_source *data_source;
     char *selection_text;
     size_t selection_len;
     PasteState paste;
+    PasteState drop;
 };
 
 static char *xstrdup0(const char *s)
@@ -162,6 +164,8 @@ static void offer_destroy(WlWindow *w, Offer *o)
         free(w->dnd_mime);
         w->dnd_mime = NULL;
     }
+    if (w->drop_offer == o)
+        w->drop_offer = NULL;
     if (o->offer)
         wl_data_offer_destroy(o->offer);
     for (size_t i = 0; i < o->nmimes; i++)
@@ -268,52 +272,73 @@ static const struct wl_data_offer_listener data_offer_listener = {
     .action = offer_handle_action,
 };
 
-static char *read_fd_all(int fd, size_t *out_len, size_t max_size)
+static void paste_state_cancel(PasteState *st)
 {
-    size_t cap = 4096;
-    size_t len = 0;
-    char *buf = malloc(cap);
-    if (!buf)
+    if (!st)
+        return;
+    if (st->fd >= 0)
+        close(st->fd);
+    st->fd = -1;
+    free(st->data);
+    st->data = NULL;
+    st->len = 0;
+    st->cap = 0;
+    free(st->mime);
+    st->mime = NULL;
+}
+
+static void paste_state_begin(PasteState *st, int fd, const char *mime)
+{
+    st->fd = fd;
+    st->mime = xstrdup0(mime ? mime : "");
+    st->cap = 4096;
+    st->data = malloc(st->cap);
+    if (!st->data)
         abort();
-    int64_t deadline = now_ms() + 5000;
+    st->data[0] = '\0';
+    st->len = 0;
+}
+
+/* Returns 1 once EOF/error/max size is reached and data is complete. */
+static int paste_state_read(PasteState *st, size_t max_size)
+{
+    if (!st || st->fd < 0)
+        return 0;
+    int done = 0;
     for (;;) {
-        if (len + 2 > cap) {
-            if (cap >= max_size + 1)
+        if (st->len + 2 > st->cap) {
+            if (st->len >= max_size) {
+                done = 1;
                 break;
-            size_t ncap = cap * 2;
+            }
+            size_t ncap = st->cap * 2;
             if (ncap > max_size + 1)
                 ncap = max_size + 1;
-            char *n = realloc(buf, ncap);
+            char *n = realloc(st->data, ncap);
             if (!n)
                 abort();
-            buf = n;
-            cap = ncap;
+            st->data = n;
+            st->cap = ncap;
         }
-        ssize_t n = read(fd, buf + len, cap - len - 1);
+        ssize_t n = read(st->fd, st->data + st->len, st->cap - st->len - 1);
         if (n > 0) {
-            len += (size_t)n;
-            if (len >= max_size)
-                break;
+            st->len += (size_t)n;
             continue;
         }
-        if (n == 0)
+        if (n == 0) {
+            done = 1;
             break;
+        }
         if (errno == EINTR)
             continue;
-        if (errno != EAGAIN && errno != EWOULDBLOCK)
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
             break;
-        int64_t remain = deadline - now_ms();
-        if (remain <= 0)
-            break;
-        struct pollfd pfd = { .fd = fd, .events = POLLIN };
-        int pr = poll(&pfd, 1, remain > 500 ? 500 : (int)remain);
-        if (pr < 0 && errno != EINTR)
-            break;
+        done = 1;
+        break;
     }
-    buf[len] = '\0';
-    if (out_len)
-        *out_len = len;
-    return buf;
+    if (done && st->data)
+        st->data[st->len] = '\0';
+    return done;
 }
 
 /* --- shm buffers --- */
@@ -761,10 +786,12 @@ static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t seria
 static void pointer_leave(void *data, struct wl_pointer *pointer, uint32_t serial,
                           struct wl_surface *surface)
 {
-    (void)data;
+    WlWindow *w = data;
     (void)pointer;
     (void)surface;
     (void)serial;
+    if (w->ready && w->cb.on_pointer_leave)
+        w->cb.on_pointer_leave(w->cb.userdata);
 }
 
 static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time,
@@ -841,9 +868,9 @@ static void device_enter(void *data, struct wl_data_device *dd, uint32_t serial,
 {
     (void)dd;
     (void)surface;
-    (void)x;
-    (void)y;
     WlWindow *w = data;
+    w->pointer_x = wl_fixed_to_double(x);
+    w->pointer_y = wl_fixed_to_double(y);
     Offer *o = offer_find(w, id);
     if (!o)
         return;
@@ -876,11 +903,11 @@ static void device_leave(void *data, struct wl_data_device *dd)
 static void device_motion(void *data, struct wl_data_device *dd, uint32_t time,
                           wl_fixed_t x, wl_fixed_t y)
 {
-    (void)data;
     (void)dd;
     (void)time;
-    (void)x;
-    (void)y;
+    WlWindow *w = data;
+    w->pointer_x = wl_fixed_to_double(x);
+    w->pointer_y = wl_fixed_to_double(y);
 }
 
 static void device_drop(void *data, struct wl_data_device *dd)
@@ -890,26 +917,35 @@ static void device_drop(void *data, struct wl_data_device *dd)
     Offer *o = w->dnd_offer;
     if (!o)
         return;
-    char *mime = w->dnd_mime ? xstrdup0(w->dnd_mime) : NULL;
-    if (mime) {
-        int fds[2];
-        if (pipe2(fds, O_CLOEXEC) == 0) {
-            fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL, 0) | O_NONBLOCK);
-            wl_data_offer_receive(o->offer, mime, fds[1]);
-            close(fds[1]);
-            wl_display_flush(w->display);
-            size_t len = 0;
-            char *buf = read_fd_all(fds[0], &len, MAX_DROP_SIZE);
-            close(fds[0]);
-            if (wl_data_offer_get_version(o->offer) >= 3)
-                wl_data_offer_finish(o->offer);
-            if (w->ready && w->cb.on_drop_data)
-                w->cb.on_drop_data(w->cb.userdata, mime, buf, len);
-            free(buf);
-        }
+    w->dnd_offer = NULL;
+    char *mime = w->dnd_mime;
+    w->dnd_mime = NULL;
+    if (!mime) {
+        offer_destroy(w, o);
+        return;
     }
+
+    /* A new drop supersedes any unfinished previous one. */
+    if (w->drop.fd >= 0)
+        paste_state_cancel(&w->drop);
+    if (w->drop_offer) {
+        offer_destroy(w, w->drop_offer);
+        w->drop_offer = NULL;
+    }
+
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC) != 0) {
+        offer_destroy(w, o);
+        free(mime);
+        return;
+    }
+    fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL, 0) | O_NONBLOCK);
+    wl_data_offer_receive(o->offer, mime, fds[1]);
+    close(fds[1]);
+    wl_display_flush(w->display);
+    paste_state_begin(&w->drop, fds[0], mime);
     free(mime);
-    offer_destroy(w, o);
+    w->drop_offer = o;
 }
 
 static void device_selection(void *data, struct wl_data_device *dd,
@@ -1084,6 +1120,8 @@ WlWindow *wl_window_new(const WlCallbacks *callbacks)
     w->height = 640;
     w->paste.fd = -1;
     w->paste.mime = NULL;
+    w->drop.fd = -1;
+    w->drop.mime = NULL;
     w->repeat_rate = 25;
     w->repeat_delay = 600;
 
@@ -1209,10 +1247,8 @@ void wl_window_free(WlWindow *w)
     if (w->display)
         wl_display_disconnect(w->display);
 
-    if (w->paste.fd >= 0)
-        close(w->paste.fd);
-    free(w->paste.data);
-    free(w->paste.mime);
+    paste_state_cancel(&w->paste);
+    paste_state_cancel(&w->drop);
     free(w->selection_text);
     free(w->dnd_mime);
     free(w);
@@ -1367,15 +1403,7 @@ void wl_window_copy(WlWindow *w, const char *text, size_t len)
 
 static void cancel_paste(WlWindow *w)
 {
-    if (w->paste.fd >= 0)
-        close(w->paste.fd);
-    w->paste.fd = -1;
-    free(w->paste.data);
-    w->paste.data = NULL;
-    w->paste.len = 0;
-    w->paste.cap = 0;
-    free(w->paste.mime);
-    w->paste.mime = NULL;
+    paste_state_cancel(&w->paste);
 }
 
 void wl_window_paste(WlWindow *w)
@@ -1394,13 +1422,7 @@ void wl_window_paste(WlWindow *w)
     fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL, 0) | O_NONBLOCK);
     wl_data_offer_receive(w->selection_offer->offer, mime, fds[1]);
     close(fds[1]);
-    w->paste.fd = fds[0];
-    w->paste.mime = xstrdup0(mime);
-    w->paste.cap = 4096;
-    w->paste.data = malloc(w->paste.cap);
-    if (!w->paste.data)
-        abort();
-    w->paste.data[0] = '\0';
+    paste_state_begin(&w->paste, fds[0], mime);
 }
 
 int wl_window_paste_fd(const WlWindow *w)
@@ -1412,53 +1434,56 @@ void wl_window_handle_paste_fd(WlWindow *w)
 {
     if (!w || w->paste.fd < 0)
         return;
-    int done = 0;
-    for (;;) {
-        if (w->paste.len + 2 > w->paste.cap) {
-            if (w->paste.len >= MAX_PASTE_SIZE) {
-                done = 1;
-                break;
-            }
-            size_t ncap = w->paste.cap * 2;
-            if (ncap > MAX_PASTE_SIZE + 1)
-                ncap = MAX_PASTE_SIZE + 1;
-            char *n = realloc(w->paste.data, ncap);
-            if (!n)
-                abort();
-            w->paste.data = n;
-            w->paste.cap = ncap;
-        }
-        ssize_t n = read(w->paste.fd, w->paste.data + w->paste.len,
-                         w->paste.cap - w->paste.len - 1);
-        if (n > 0) {
-            w->paste.len += (size_t)n;
-            continue;
-        }
-        if (n == 0) {
-            done = 1;
-            break;
-        }
-        if (errno == EINTR)
-            continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK)
-            break;
-        done = 1;
-        break;
-    }
-    if (!done)
+    if (!paste_state_read(&w->paste, MAX_PASTE_SIZE))
         return;
-    w->paste.data[w->paste.len] = '\0';
+    int fd = w->paste.fd;
     char *data = w->paste.data;
     size_t len = w->paste.len;
     char *mime = w->paste.mime;
+    w->paste.fd = -1;
     w->paste.data = NULL;
     w->paste.len = 0;
     w->paste.cap = 0;
     w->paste.mime = NULL;
-    close(w->paste.fd);
-    w->paste.fd = -1;
+    close(fd);
     if (w->ready && w->cb.on_paste_data)
         w->cb.on_paste_data(w->cb.userdata, mime ? mime : "", data, len);
+    free(mime);
+    free(data);
+}
+
+int wl_window_drop_fd(const WlWindow *w)
+{
+    return w ? w->drop.fd : -1;
+}
+
+void wl_window_handle_drop_fd(WlWindow *w)
+{
+    if (!w || w->drop.fd < 0)
+        return;
+    if (!paste_state_read(&w->drop, MAX_DROP_SIZE))
+        return;
+    int fd = w->drop.fd;
+    char *data = w->drop.data;
+    size_t len = w->drop.len;
+    char *mime = w->drop.mime;
+    w->drop.fd = -1;
+    w->drop.data = NULL;
+    w->drop.len = 0;
+    w->drop.cap = 0;
+    w->drop.mime = NULL;
+    close(fd);
+
+    Offer *o = w->drop_offer;
+    w->drop_offer = NULL;
+    if (o) {
+        if (o->offer && wl_data_offer_get_version(o->offer) >= 3)
+            wl_data_offer_finish(o->offer);
+        offer_destroy(w, o);
+    }
+
+    if (w->ready && w->cb.on_drop_data)
+        w->cb.on_drop_data(w->cb.userdata, mime ? mime : "", data ? data : "", len);
     free(mime);
     free(data);
 }
