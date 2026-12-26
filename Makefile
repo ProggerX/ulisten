@@ -22,7 +22,8 @@ TOPLEVEL_ICON_H := $(GEN)/xdg-toplevel-icon-v1-client-protocol.h
 TOPLEVEL_ICON_C := $(GEN)/xdg-toplevel-icon-v1-protocol.c
 
 APP_SRCS := src/main.c src/app.c src/m3u.c src/theme.c src/textbuf.c \
-            src/player.c src/mpris.c src/scrobble.c src/lyrics.c src/wayland.c src/ui.c
+            src/player.c src/mpris.c src/scrobble.c src/lyrics.c src/visualizer.c \
+            src/wayland.c src/ui.c
 APP_OBJS := $(patsubst src/%.c,$(OBJ)/%.o,$(APP_SRCS))
 OBJS := $(APP_OBJS) $(OBJ)/xdg-shell-protocol.o $(OBJ)/xdg-toplevel-icon-v1-protocol.o
 

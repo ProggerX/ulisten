@@ -12,6 +12,7 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "app.h"
+#include "visualizer.h"
 #include "wayland.h"
 
 #define UI_FONT "monospace 11"
@@ -45,6 +46,7 @@ enum {
     MENU_ACT_BACK,
     MENU_ACT_LYRICS,
     MENU_ACT_COVER,
+    MENU_ACT_VISUALIZER,
 };
 
 typedef struct MenuItem {
@@ -189,6 +191,7 @@ static const MenuItem menu_settings_items[] = {
     {"< back", MENU_ACT_BACK, 0},
     {"lyrics", MENU_ACT_LYRICS, 1},
     {"cover", MENU_ACT_COVER, 1},
+    {"visualizer", MENU_ACT_VISUALIZER, 1},
 };
 
 static int menu_is_open(const Ui *ui)
@@ -314,6 +317,10 @@ static void menu_activate(App *app, int action)
         if (app_set_cover_enabled(app, !app->cover_enabled) != 0)
             set_message(app, 1, "E: cannot write config");
         break;
+    case MENU_ACT_VISUALIZER:
+        if (app_set_visualizer_enabled(app, !app->visualizer_enabled) != 0)
+            set_message(app, 1, "E: cannot write config");
+        break;
     default:
         break;
     }
@@ -324,6 +331,13 @@ static void set_color(cairo_t *cr, uint32_t rgb)
 {
     cairo_set_source_rgb(cr, ((rgb >> 16) & 0xFF) / 255.0,
                          ((rgb >> 8) & 0xFF) / 255.0, (rgb & 0xFF) / 255.0);
+}
+
+static void set_color_alpha(cairo_t *cr, uint32_t rgb, double alpha)
+{
+    cairo_set_source_rgba(cr, ((rgb >> 16) & 0xFF) / 255.0,
+                          ((rgb >> 8) & 0xFF) / 255.0,
+                          (rgb & 0xFF) / 255.0, alpha);
 }
 
 static size_t char_len_at(const TextBuffer *tb, size_t pos)
@@ -403,6 +417,7 @@ static int menu_item_checked(const App *app, int action)
     case MENU_ACT_SINGLE: return app->single;
     case MENU_ACT_LYRICS: return app->lyrics_enabled;
     case MENU_ACT_COVER: return app->cover_enabled;
+    case MENU_ACT_VISUALIZER: return app->visualizer_enabled;
     default: return 0;
     }
 }
@@ -868,6 +883,50 @@ void ui_reset_lyrics_scroll(App *app)
     app->dirty = 1;
 }
 
+static void draw_visualizer(App *app, cairo_t *cr, int width, double bottom_y)
+{
+    Ui *ui = app->ui;
+    if (!app->visualizer_enabled || !app->visualizer || !ui)
+        return;
+    int n = 0;
+    const float *bars = visualizer_bars(app->visualizer, &n);
+    if (!bars || n <= 0)
+        return;
+    int any = 0;
+    for (int i = 0; i < n; i++) {
+        if (bars[i] > 0.005f) {
+            any = 1;
+            break;
+        }
+    }
+    if (!any)
+        return;
+    double avail = bottom_y - (double)ui->editor_top;
+    if (avail < 16.0)
+        return;
+    double max_h = avail * 0.30;
+    if (max_h > 90.0)
+        max_h = 90.0;
+    if (max_h < 16.0)
+        max_h = 16.0;
+    set_color_alpha(cr, app->theme.base[13], 0.30);
+    for (int i = 0; i < n; i++) {
+        if (bars[i] <= 0.005f)
+            continue;
+        int x0 = (int)((double)i * width / n);
+        int x1 = (int)((double)(i + 1) * width / n);
+        int gap = (x1 - x0) >= 5 ? 2 : 0;
+        int bw = x1 - x0 - gap;
+        if (bw < 1)
+            bw = 1;
+        double bh = bars[i] * max_h;
+        if (bh < 1.0)
+            bh = 1.0;
+        cairo_rectangle(cr, x0, bottom_y - bh, bw, bh);
+        cairo_fill(cr);
+    }
+}
+
 void ui_reset_view(App *app)
 {
     if (!app || !app->ui)
@@ -1012,6 +1071,8 @@ void ui_draw(App *app)
     cairo_save(cr);
     cairo_rectangle(cr, 0, ui->bar_h, width, div_y - ui->bar_h);
     cairo_clip(cr);
+
+    draw_visualizer(app, cr, width, div_y);
 
     int playing_line = -1;
     if (app->playlist && app->current_index >= 0 &&

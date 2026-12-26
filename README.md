@@ -82,17 +82,27 @@ Create `$XDG_CONFIG_HOME/ulisten/config` (or `~/.config/ulisten/config`):
 ```ini
 lyrics = off
 cover = off
+visualizer = off
 ```
 
-Environment variables `ULISTEN_LYRICS=0` and `ULISTEN_COVER=0` override the
-config file. If both are disabled, the bottom pane is hidden entirely and the
-playlist uses the full window. The same settings can be toggled live from the
-right-click menu (`settings` -> checkboxes for `lyrics` and `cover`); toggling
+Environment variables `ULISTEN_LYRICS=0`, `ULISTEN_COVER=0` and
+`ULISTEN_VISUALIZER=0` override the config file. If both lyrics and cover are
+disabled, the bottom pane is hidden entirely and the playlist uses the full
+window. The same settings can be toggled live from the right-click menu
+(`settings` -> checkboxes for `lyrics`, `cover` and `visualizer`); toggling
 updates the config file in place.
 
 Embedded cover art from local files or HTTP streams is decoded by mpv
 (`audio-display=embedded-first`), drawn in the pane, and also exported as a PNG
 in `$XDG_RUNTIME_DIR` for MPRIS clients as `mpris:artUrl`.
+
+### Visualizer
+
+If `cava` is available on `PATH` (or via `ULISTEN_CAVA`), a small
+half-transparent bar visualizer is drawn at the bottom of the playlist pane
+while playing. It is optional: without `cava` ulisten still builds and runs
+normally, and the visualizer simply stays hidden. Set `visualizer = off` or
+`ULISTEN_VISUALIZER=0` to disable launching it.
 
 ### OpenSubsonic playback reporting
 
@@ -146,7 +156,7 @@ selection, `Ctrl+A` select all, `Ctrl+Enter` play entry at cursor, `Ctrl+P`
 play/pause, `Ctrl+S` save, `Ctrl+Q` quit, `Alt+Left/Right` seek ±5s,
 `Alt+Up/Down` volume. Mouse: click `prev`/`play`/`next`, click/drag in text,
 wheel scroll, right-click opens a flat context menu with `seek -5s`/`seek +5s`,
-`repeat`/`single` checkboxes, and `settings` (checkboxes for `lyrics`/`cover`
+`repeat`/`single` checkboxes, and `settings` (checkboxes for `lyrics`/`cover`/`visualizer`
 that edit the config file). `Esc`, a right-click, or a click outside closes the
 menu.
 

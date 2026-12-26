@@ -17,6 +17,7 @@
 #include "player.h"
 #include "scrobble.h"
 #include "ui.h"
+#include "visualizer.h"
 #include "wayland.h"
 
 static char *xstrdup0(const char *s)
@@ -99,6 +100,7 @@ static void load_config(App *app)
 {
     app->lyrics_enabled = 1;
     app->cover_enabled = 1;
+    app->visualizer_enabled = 1;
 
     char *path = config_file_path();
     if (path && access(path, R_OK) == 0) {
@@ -132,6 +134,8 @@ static void load_config(App *app)
                             app->lyrics_enabled = b;
                         else if (strcasecmp(key, "cover") == 0 && b >= 0)
                             app->cover_enabled = b;
+                        else if (strcasecmp(key, "visualizer") == 0 && b >= 0)
+                            app->visualizer_enabled = b;
                     }
                 }
                 p = nl ? nl + 1 : NULL;
@@ -152,6 +156,12 @@ static void load_config(App *app)
         int b = parse_bool_setting(env);
         if (b >= 0)
             app->cover_enabled = b;
+    }
+    env = getenv("ULISTEN_VISUALIZER");
+    if (env && env[0]) {
+        int b = parse_bool_setting(env);
+        if (b >= 0)
+            app->visualizer_enabled = b;
     }
 }
 
@@ -217,7 +227,7 @@ int app_save_config(App *app)
 
     char *out = NULL;
     size_t olen = 0, ocap = 0;
-    int seen_lyrics = 0, seen_cover = 0;
+    int seen_lyrics = 0, seen_cover = 0, seen_visualizer = 0;
     char *p = data;
     while (p && *p) {
         char *nl = strchr(p, '\n');
@@ -256,6 +266,13 @@ int app_save_config(App *app)
                     buf_append_str(&out, &olen, &ocap, "\n");
                     seen_cover = 1;
                     handled = 1;
+                } else if (strcasecmp(key, "visualizer") == 0) {
+                    buf_append_str(&out, &olen, &ocap, "visualizer = ");
+                    buf_append_str(&out, &olen, &ocap,
+                                   app->visualizer_enabled ? "on" : "off");
+                    buf_append_str(&out, &olen, &ocap, "\n");
+                    seen_visualizer = 1;
+                    handled = 1;
                 }
             }
         }
@@ -275,6 +292,12 @@ int app_save_config(App *app)
     if (!seen_cover) {
         buf_append_str(&out, &olen, &ocap, "cover = ");
         buf_append_str(&out, &olen, &ocap, app->cover_enabled ? "on" : "off");
+        buf_append_str(&out, &olen, &ocap, "\n");
+    }
+    if (!seen_visualizer) {
+        buf_append_str(&out, &olen, &ocap, "visualizer = ");
+        buf_append_str(&out, &olen, &ocap,
+                       app->visualizer_enabled ? "on" : "off");
         buf_append_str(&out, &olen, &ocap, "\n");
     }
 
@@ -491,6 +514,16 @@ int app_set_cover_enabled(App *app, int on)
         app->cover_attempts = 0;
         app->cover_next_try_ms = 0;
     }
+    app->dirty = 1;
+    return app_save_config(app);
+}
+
+int app_set_visualizer_enabled(App *app, int on)
+{
+    on = on ? 1 : 0;
+    app->visualizer_enabled = on;
+    if (!on)
+        visualizer_stop(app->visualizer);
     app->dirty = 1;
     return app_save_config(app);
 }
@@ -908,6 +941,7 @@ int app_init(App *app, const char *theme_path)
         app_free(app);
         return -1;
     }
+    app->visualizer = visualizer_new();
     app->running = 1;
     return 0;
 }
@@ -916,6 +950,8 @@ void app_free(App *app)
 {
     if (!app)
         return;
+    visualizer_free(app->visualizer);
+    app->visualizer = NULL;
     app_cover_clear(app);
     app_lyrics_clear(app);
     if (app->report_active)
@@ -1491,6 +1527,12 @@ static void app_ui_tick(App *app)
 int app_run(App *app)
 {
     while (app->running) {
+        int playing = player_state(app->player) == PLAYER_PLAYING;
+        if (app->visualizer_enabled && playing)
+            visualizer_start(app->visualizer);
+        if (visualizer_tick(app->visualizer,
+                            app->visualizer_enabled && playing))
+            app->dirty = 1;
         app_sync_player_if_due(app);
         app_report_tick(app);
         app_cover_tick(app);
@@ -1511,7 +1553,7 @@ int app_run(App *app)
         if (wl_window_prepare_read(app->window) < 0)
             break;
 
-        struct pollfd fds[6];
+        struct pollfd fds[7];
         int nfds = 0;
         int i_wl = nfds++;
         fds[i_wl] = (struct pollfd){ .fd = wl_window_fd(app->window), .events = POLLIN };
@@ -1536,6 +1578,12 @@ int app_run(App *app)
             i_drop = nfds++;
             fds[i_drop] = (struct pollfd){ .fd = drop_fd, .events = POLLIN };
         }
+        int i_vis = -1;
+        int vis_fd = visualizer_fd(app->visualizer);
+        if (vis_fd >= 0) {
+            i_vis = nfds++;
+            fds[i_vis] = (struct pollfd){ .fd = vis_fd, .events = POLLIN };
+        }
 
         int pr = poll(fds, (nfds_t)nfds, timeout);
         if (pr < 0) {
@@ -1558,6 +1606,10 @@ int app_run(App *app)
             wl_window_handle_paste_fd(app->window);
         if (i_drop >= 0 && (fds[i_drop].revents & (POLLIN | POLLHUP)))
             wl_window_handle_drop_fd(app->window);
+        if (i_vis >= 0 && (fds[i_vis].revents & (POLLIN | POLLHUP))) {
+            if (visualizer_handle_fd(app->visualizer))
+                app->dirty = 1;
+        }
         /* Drain pending bus work and flush replies/signals. */
         mpris_dispatch(app->mpris);
 
