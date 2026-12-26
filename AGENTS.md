@@ -47,9 +47,11 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   `player`'s `on_track` callback.
 - `src/ui.c`: flat UI rendering with Cairo/Pango, vim modal editor
   (NORMAL/INSERT/VISUAL/COMMAND, starts in NORMAL; ex commands; insert-mode
-  undo grouping via `textbuf`), all key/pointer handling. UI constraint: no
-  rounded corners, gradients, shadows, or decorative spacing — flat rectangles
-  and text only.
+  undo grouping via `textbuf`), all key/pointer handling. Layout: playlist
+  editor on top, resizable bottom pane (drag the divider) with synced lyrics
+  on the left and scaled half-transparent cover art on the right; lyrics font
+  and cover scale with pane height. UI constraint: no rounded corners,
+  gradients, shadows, or decorative spacing — flat rectangles and text only.
 - `src/wayland.c`: raw Wayland client (xdg-shell, xdg-toplevel-icon-v1 icon
   name `ulisten`, reuse/release-synced wl_shm buffers, xkbcommon input + key
   repeat, wl_data_device selection/DnD). Keep
@@ -63,12 +65,18 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   `URL|Header=value&...` suffixes. Entries keep 0-based source line numbers
   for current-line highlighting. Metadata is M3U-first; duration falls back to
   mpv only when `#EXTINF` duration is unknown.
+- `src/lyrics.c`: async lyrics fetch (detached worker + result queue, request
+  ids to discard stale tracks) and parsers for LRC, OpenSubsonic
+  `getLyricsBySongId` JSON, and LRCLIB search JSON. OpenSubsonic is tried first
+  for `/rest/stream` URLs; LRCLIB uses M3U artist/title/duration and supports
+  `ULISTEN_LRCLIB_URL` override for tests. Prefers synced lyrics, plain
+  fallback. Covered by `tests/test_lyrics.c`.
 - Cover art: player enables mpv `audio-display=embedded-first` (`vo=null`, no
   `vid=no`); `player_fetch_cover()` runs `screenshot-raw` and converts the
   frame to BGRX. `app_cover_tick()` retries briefly after track start, writes
   a PNG to `$XDG_RUNTIME_DIR` for MPRIS `mpris:artUrl`, and UI draws it flat
-  at alpha 0.5 in the bottom-right. Banner test: embedded covers still keep
-  `gapless-audio=yes` gapless.
+  at alpha 0.5 in the right side of the bottom lyrics/cover pane. Embedded
+  covers keep `gapless-audio=yes` gapless.
 - `src/player.c`: libmpv owns the full playlist (`loadfile` entries with
   per-file node-map options for `user-agent`/`referrer`/`http-header-fields`;
   `playlist-play-index` for explicit selection). `gapless-audio=yes` and
@@ -101,7 +109,8 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   key and `#rrggbb` values). Roles: base00 bg,
   base01 top bar/playing line, base02 selection/dividers, base03 comments/
   mode, base05 text, base08 errors, base0B playing bar, base0D buttons/cursor.
-- `libcurl` is required for OpenSubsonic scrobbling (see `shell.nix`/`flake.nix`).
+- `libcurl` and `json-c` are required for OpenSubsonic reporting and lyrics
+  fetching (see `shell.nix`/`flake.nix`).
 
 ## Repository constraints
 

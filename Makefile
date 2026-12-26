@@ -2,7 +2,7 @@ CC ?= cc
 PKG_CONFIG ?= pkg-config
 WAYLAND_SCANNER ?= wayland-scanner
 
-PKGS = wayland-client xkbcommon cairo pangocairo mpv yaml-0.1 dbus-1 libcurl
+PKGS = wayland-client xkbcommon cairo pangocairo mpv yaml-0.1 dbus-1 libcurl json-c
 
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -D_GNU_SOURCE -pthread -MMD -MP -Isrc -Ibuild/gen
@@ -22,7 +22,7 @@ TOPLEVEL_ICON_H := $(GEN)/xdg-toplevel-icon-v1-client-protocol.h
 TOPLEVEL_ICON_C := $(GEN)/xdg-toplevel-icon-v1-protocol.c
 
 APP_SRCS := src/main.c src/app.c src/m3u.c src/theme.c src/textbuf.c \
-            src/player.c src/mpris.c src/scrobble.c src/wayland.c src/ui.c
+            src/player.c src/mpris.c src/scrobble.c src/lyrics.c src/wayland.c src/ui.c
 APP_OBJS := $(patsubst src/%.c,$(OBJ)/%.o,$(APP_SRCS))
 OBJS := $(APP_OBJS) $(OBJ)/xdg-shell-protocol.o $(OBJ)/xdg-toplevel-icon-v1-protocol.o
 
@@ -79,7 +79,7 @@ $(OBJ) $(GEN):
 -include $(APP_OBJS:.o=.d)
 
 TESTS := $(BUILD)/test_m3u $(BUILD)/test_textbuf $(BUILD)/test_theme \
-         $(BUILD)/test_scrobble
+         $(BUILD)/test_scrobble $(BUILD)/test_lyrics
 
 $(BUILD)/test_m3u: tests/test_m3u.c src/m3u.c src/m3u.h | $(BUILD)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_m3u.c src/m3u.c $(LDLIBS)
@@ -92,6 +92,9 @@ $(BUILD)/test_theme: tests/test_theme.c src/theme.c src/theme.h | $(BUILD)
 
 $(BUILD)/test_scrobble: tests/test_scrobble.c src/scrobble.c src/scrobble.h | $(BUILD)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_scrobble.c src/scrobble.c $(LDLIBS)
+
+$(BUILD)/test_lyrics: tests/test_lyrics.c src/lyrics.c src/lyrics.h src/scrobble.c src/scrobble.h | $(BUILD)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_lyrics.c src/lyrics.c src/scrobble.c $(LDLIBS)
 
 test: $(TESTS)
 	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done

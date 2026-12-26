@@ -187,6 +187,46 @@ static void app_cover_tick(App *app)
         app_set_cover(app, pixels, w, h);
 }
 
+static void app_lyrics_clear(App *app)
+{
+    lyrics_free(&app->lyrics);
+    app->lyrics_req_id = 0;
+    app->lyrics_loading = 0;
+}
+
+static void app_lyrics_start(App *app)
+{
+    app_lyrics_clear(app);
+    if (!app->playlist || app->current_index < 0 ||
+        (size_t)app->current_index >= app->playlist->count)
+        return;
+    M3uEntry *e = &app->playlist->entries[app->current_index];
+    const char *title = (e->name && e->name[0]) ? e->name : e->title;
+    const char *artist = e->artist ? e->artist : "";
+    app->lyrics_req_id =
+        lyrics_fetch_start(e->url, title, artist, e->duration);
+    app->lyrics_loading = app->lyrics_req_id != 0;
+    app->dirty = 1;
+}
+
+static void app_lyrics_tick(App *app)
+{
+    for (;;) {
+        uint64_t id = 0;
+        Lyrics parsed;
+        if (!lyrics_fetch_poll(&id, &parsed))
+            break;
+        if (app->lyrics_loading && id == app->lyrics_req_id) {
+            lyrics_free(&app->lyrics);
+            app->lyrics = parsed;
+            app->lyrics_loading = 0;
+            app->dirty = 1;
+        } else {
+            lyrics_free(&parsed);
+        }
+    }
+}
+
 static void app_report_send(App *app, const char *state, int state_code, double pos)
 {
     if (!app->report_active)
@@ -346,6 +386,7 @@ static void cb_player_change(void *ud)
             app_report_finish(a,
                               app_report_natural_position(a, a->report_last_pos));
         app_cover_clear(a);
+        app_lyrics_clear(a);
         if (a->current_url) {
             free(a->current_url);
             a->current_url = NULL;
@@ -386,6 +427,7 @@ static void cb_player_track(void *ud, int index, const char *url)
     free(a->current_url);
     a->current_url = xstrdup0(a->playlist->entries[found].url);
     app_report_start(a);
+    app_lyrics_start(a);
     a->dirty = 1;
 }
 
@@ -595,6 +637,7 @@ void app_free(App *app)
     if (!app)
         return;
     app_cover_clear(app);
+    app_lyrics_clear(app);
     if (app->report_active)
         app_report_finish(app,
                           app_report_stop_position(app, app->report_last_pos));
@@ -837,6 +880,7 @@ void app_toggle_pause(App *app)
 void app_stop(App *app)
 {
     app_cover_clear(app);
+    app_lyrics_clear(app);
     if (app->report_active) {
         double pos = player_position(app->player);
         if (!(pos > 0))
@@ -1133,6 +1177,7 @@ int app_run(App *app)
         app_sync_player_if_due(app);
         app_report_tick(app);
         app_cover_tick(app);
+        app_lyrics_tick(app);
         ui_tick(app);
         mpris_update(app->mpris);
         if (app->dirty) {

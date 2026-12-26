@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "lyrics.h"
 #include "m3u.h"
 #include "player.h"
 #include "scrobble.h"
@@ -48,6 +49,10 @@ typedef struct App {
     char *cover_file_path;
     char *cover_art_url;
     unsigned cover_seq;
+
+    Lyrics lyrics;
+    uint64_t lyrics_req_id;
+    int lyrics_loading;
 } App;
 
 int app_init(App *app, const char *theme_path);

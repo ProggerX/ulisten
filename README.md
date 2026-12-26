@@ -31,7 +31,7 @@ nix-shell --run 'make test'
 ```
 
 Elsewhere install the pkg-config deps: `wayland-client`, `xkbcommon`,
-`cairo`, `pangocairo`, `mpv`, `yaml-0.1`, `dbus-1`, `libcurl`, plus
+`cairo`, `pangocairo`, `mpv`, `yaml-0.1`, `dbus-1`, `libcurl`, `json-c`, plus
 `wayland-scanner` and `wayland-protocols`, then run `make`.
 `make install PREFIX=~/.local` installs the binary, example themes, the
 `ulisten.desktop` entry (`packaging/ulisten.desktop`), and the app icon
@@ -59,12 +59,24 @@ Subsonic/Navidrome `format=raw` URLs) prefetch the next entry while the current
 one is playing and transition without an app-level gap. Manual track changes
 (`<`/`>`, `:next`, etc.) still depend on stream response time.
 
-### Cover art
+### Lyrics and cover pane
+
+The window is split into a playlist pane on top and a resizable lyrics/cover
+pane at the bottom (drag the horizontal divider to resize it). Synced lyrics
+are shown on the left, with the current line highlighted; embedded cover art is
+scaled to the pane on the right and rendered half-transparent. Lyrics and cover
+scale with the pane size.
+
+Lyrics are fetched asynchronously from OpenSubsonic
+(`getLyricsBySongId`, when the track URL is a `/rest/stream` URL) and otherwise
+(or if no synced OpenSubsonic lyrics are available) from LRCLIB's search API
+using the M3U artist/title/duration; LRC timestamps and OpenSubsonic structured
+lyrics are both supported. Plain lyrics are shown as a fallback. For local
+testing, `ULISTEN_LRCLIB_URL` can override the LRCLIB base URL.
 
 Embedded cover art from local files or HTTP streams is decoded by mpv
-(`audio-display=embedded-first`) and shown as a flat, half-transparent image in
-the bottom-right corner of the player. It is also exported as a PNG in
-`$XDG_RUNTIME_DIR` and exposed to MPRIS clients as `mpris:artUrl`.
+(`audio-display=embedded-first`), drawn in the pane, and also exported as a PNG
+in `$XDG_RUNTIME_DIR` for MPRIS clients as `mpris:artUrl`.
 
 ### OpenSubsonic playback reporting
 

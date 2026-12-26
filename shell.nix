@@ -15,5 +15,6 @@ pkgs.mkShell {
     libyaml
     dbus
     curl
+    json_c
   ];
 }

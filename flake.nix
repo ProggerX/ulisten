@@ -32,6 +32,7 @@
             libyaml
             dbus
             curl
+            json_c
             glib
             harfbuzz
           ];

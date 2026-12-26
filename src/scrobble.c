@@ -195,6 +195,62 @@ char *playback_report_make_url(const PlaybackReport *report, double position_sec
     return out;
 }
 
+static int query_has_key(const char *query, const char *key)
+{
+    if (!query || !query[0])
+        return 0;
+    size_t klen = strlen(key);
+    const char *p = query;
+    while (*p) {
+        const char *amp = strchr(p, '&');
+        const char *end = amp ? amp : p + strlen(p);
+        const char *eq = memchr(p, '=', (size_t)(end - p));
+        size_t len = eq ? (size_t)(eq - p) : (size_t)(end - p);
+        if (len == klen && strncasecmp(p, key, len) == 0)
+            return 1;
+        if (!amp)
+            break;
+        p = amp + 1;
+    }
+    return 0;
+}
+
+char *playback_report_subsonic_url(const PlaybackReport *report,
+                                   const char *endpoint,
+                                   const char *extra_params)
+{
+    if (!report || !report->base || !report->media_id || !endpoint)
+        return NULL;
+    const char *marker = "/rest/reportPlayback";
+    const char *m = strstr(report->base, marker);
+    if (!m)
+        return NULL;
+    const char *q = strchr(m + strlen(marker), '?');
+    const char *qstr = (q && q == m + strlen(marker)) ? q + 1 : "";
+    size_t prefix_len = (size_t)(m - report->base);
+
+    char *out = NULL;
+    size_t len = 0, cap = 0;
+    append_bytes(&out, &len, &cap, report->base, prefix_len);
+    append_bytes(&out, &len, &cap, "/rest/", 6);
+    append_bytes(&out, &len, &cap, endpoint, strlen(endpoint));
+    int have_query = qstr[0] != '\0';
+    if (have_query) {
+        append_bytes(&out, &len, &cap, "?", 1);
+        append_bytes(&out, &len, &cap, qstr, strlen(qstr));
+    }
+    append_bytes(&out, &len, &cap, have_query ? "&" : "?", 1);
+    append_bytes(&out, &len, &cap, "id=", 3);
+    append_bytes(&out, &len, &cap, report->media_id, strlen(report->media_id));
+    if (extra_params && extra_params[0]) {
+        append_bytes(&out, &len, &cap, "&", 1);
+        append_bytes(&out, &len, &cap, extra_params, strlen(extra_params));
+    }
+    if (!query_has_key(qstr, "f"))
+        append_bytes(&out, &len, &cap, "&f=json", 7);
+    return out;
+}
+
 void playback_report_curl_init(void)
 {
     curl_global_init(CURL_GLOBAL_DEFAULT);
