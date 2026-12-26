@@ -83,15 +83,19 @@ Create `$XDG_CONFIG_HOME/ulisten/config` (or `~/.config/ulisten/config`):
 lyrics = off
 cover = off
 visualizer = off
+streamer_mode = on
 ```
 
-Environment variables `ULISTEN_LYRICS=0`, `ULISTEN_COVER=0` and
-`ULISTEN_VISUALIZER=0` override the config file. If both lyrics and cover are
-disabled, the bottom pane is hidden entirely and the playlist uses the full
-window. The same settings can be toggled live from the right-click menu
-(`settings` -> checkboxes for `lyrics`, `cover` and `visualizer`); toggling
-updates the config file in place. External edits to the config file are also
-picked up automatically while running.
+Environment variables `ULISTEN_LYRICS=0`, `ULISTEN_COVER=0`,
+`ULISTEN_VISUALIZER=0` and `ULISTEN_STREAMER_MODE=1` override the config
+file. If both lyrics and cover are disabled, the bottom pane is hidden entirely
+and the playlist uses the full window. Streamer mode (`streamer_mode = on`)
+only affects rendering: non-comment URLs are displayed up to `?` followed by a
+dim `...`, while the underlying M3U text (and saved file) keeps the full
+arguments. The same settings can be toggled live from the right-click menu
+(`settings` -> checkboxes for `lyrics`, `cover`, `visualizer` and `streamer
+mode`); toggling updates the config file in place. External edits to the config
+file are also picked up automatically while running.
 
 Embedded cover art from local files or HTTP streams is decoded by mpv
 (`audio-display=embedded-first`), drawn in the pane, and also exported as a PNG
@@ -160,9 +164,9 @@ play/pause, `Ctrl+S` save, `Ctrl+Q` quit, `Alt+Left/Right` seek ±5s,
 `Ctrl+C`/`Ctrl+X` all update the Wayland clipboard, and `p`/`P` paste the
 current clipboard (including text copied from other apps) with vim placement. Mouse: click `prev`/`play`/`next`, click/drag in text,
 wheel scroll, right-click opens a flat context menu with `seek -5s`/`seek +5s`,
-`repeat`/`single` checkboxes, and `settings` (checkboxes for `lyrics`/`cover`/`visualizer`
-that edit the config file). `Esc`, a right-click, or a click outside closes the
-menu.
+`repeat`/`single` checkboxes, and `settings` (checkboxes for
+`lyrics`/`cover`/`visualizer`/`streamer mode` that edit the config file).
+`Esc`, a right-click, or a click outside closes the menu.
 
 ### Themes
 

@@ -46,6 +46,7 @@ typedef struct App {
     int lyrics_enabled;
     int cover_enabled;
     int visualizer_enabled;
+    int streamer_mode;
     Visualizer *visualizer;
     int player_tracks_dirty;
     int64_t tracks_dirty_at_ms;
@@ -96,6 +97,7 @@ void app_toggle_single(App *app);
 int app_set_lyrics_enabled(App *app, int on);
 int app_set_cover_enabled(App *app, int on);
 int app_set_visualizer_enabled(App *app, int on);
+int app_set_streamer_mode(App *app, int on);
 int app_save_config(App *app);
 void app_play(App *app);
 void app_pause(App *app);

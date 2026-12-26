@@ -142,6 +142,7 @@ typedef struct ConfigValues {
     int lyrics_enabled;
     int cover_enabled;
     int visualizer_enabled;
+    int streamer_mode;
 } ConfigValues;
 
 static void config_defaults(ConfigValues *v)
@@ -149,6 +150,7 @@ static void config_defaults(ConfigValues *v)
     v->lyrics_enabled = 1;
     v->cover_enabled = 1;
     v->visualizer_enabled = 1;
+    v->streamer_mode = 0;
 }
 
 static void config_read_file(const char *path, ConfigValues *v)
@@ -188,6 +190,8 @@ static void config_read_file(const char *path, ConfigValues *v)
                     v->cover_enabled = b;
                 else if (strcasecmp(key, "visualizer") == 0 && b >= 0)
                     v->visualizer_enabled = b;
+                else if (strcasecmp(key, "streamer_mode") == 0 && b >= 0)
+                    v->streamer_mode = b;
             }
         }
         p = nl ? nl + 1 : NULL;
@@ -215,6 +219,12 @@ static void config_apply_env(ConfigValues *v)
         if (b >= 0)
             v->visualizer_enabled = b;
     }
+    env = getenv("ULISTEN_STREAMER_MODE");
+    if (env && env[0]) {
+        int b = parse_bool_setting(env);
+        if (b >= 0)
+            v->streamer_mode = b;
+    }
 }
 
 static void load_config(App *app)
@@ -227,6 +237,7 @@ static void load_config(App *app)
     app->lyrics_enabled = v.lyrics_enabled;
     app->cover_enabled = v.cover_enabled;
     app->visualizer_enabled = v.visualizer_enabled;
+    app->streamer_mode = v.streamer_mode;
     if (path)
         file_stamp(path, &app->config_stamp);
     free(path);
@@ -295,6 +306,7 @@ int app_save_config(App *app)
     char *out = NULL;
     size_t olen = 0, ocap = 0;
     int seen_lyrics = 0, seen_cover = 0, seen_visualizer = 0;
+    int seen_streamer_mode = 0;
     char *p = data;
     while (p && *p) {
         char *nl = strchr(p, '\n');
@@ -340,6 +352,13 @@ int app_save_config(App *app)
                     buf_append_str(&out, &olen, &ocap, "\n");
                     seen_visualizer = 1;
                     handled = 1;
+                } else if (strcasecmp(key, "streamer_mode") == 0) {
+                    buf_append_str(&out, &olen, &ocap, "streamer_mode = ");
+                    buf_append_str(&out, &olen, &ocap,
+                                   app->streamer_mode ? "on" : "off");
+                    buf_append_str(&out, &olen, &ocap, "\n");
+                    seen_streamer_mode = 1;
+                    handled = 1;
                 }
             }
         }
@@ -365,6 +384,12 @@ int app_save_config(App *app)
         buf_append_str(&out, &olen, &ocap, "visualizer = ");
         buf_append_str(&out, &olen, &ocap,
                        app->visualizer_enabled ? "on" : "off");
+        buf_append_str(&out, &olen, &ocap, "\n");
+    }
+    if (!seen_streamer_mode) {
+        buf_append_str(&out, &olen, &ocap, "streamer_mode = ");
+        buf_append_str(&out, &olen, &ocap,
+                       app->streamer_mode ? "on" : "off");
         buf_append_str(&out, &olen, &ocap, "\n");
     }
 
@@ -600,6 +625,13 @@ int app_set_visualizer_enabled(App *app, int on)
     app->visualizer_enabled = on;
     if (!on)
         visualizer_stop(app->visualizer);
+    app->dirty = 1;
+    return app_save_config(app);
+}
+
+int app_set_streamer_mode(App *app, int on)
+{
+    app->streamer_mode = on ? 1 : 0;
     app->dirty = 1;
     return app_save_config(app);
 }
@@ -1646,6 +1678,10 @@ static void app_apply_config_values(App *app, const ConfigValues *v)
         app->visualizer_enabled = v->visualizer_enabled;
         if (!app->visualizer_enabled)
             visualizer_stop(app->visualizer);
+        app->dirty = 1;
+    }
+    if (v->streamer_mode != app->streamer_mode) {
+        app->streamer_mode = v->streamer_mode;
         app->dirty = 1;
     }
 }

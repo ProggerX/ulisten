@@ -47,6 +47,7 @@ enum {
     MENU_ACT_LYRICS,
     MENU_ACT_COVER,
     MENU_ACT_VISUALIZER,
+    MENU_ACT_STREAMER_MODE,
 };
 
 typedef struct MenuItem {
@@ -198,6 +199,7 @@ static const MenuItem menu_settings_items[] = {
     {"lyrics", MENU_ACT_LYRICS, 1},
     {"cover", MENU_ACT_COVER, 1},
     {"visualizer", MENU_ACT_VISUALIZER, 1},
+    {"streamer mode", MENU_ACT_STREAMER_MODE, 1},
 };
 
 static int menu_is_open(const Ui *ui)
@@ -325,6 +327,10 @@ static void menu_activate(App *app, int action)
         break;
     case MENU_ACT_VISUALIZER:
         if (app_set_visualizer_enabled(app, !app->visualizer_enabled) != 0)
+            set_message(app, 1, "E: cannot write config");
+        break;
+    case MENU_ACT_STREAMER_MODE:
+        if (app_set_streamer_mode(app, !app->streamer_mode) != 0)
             set_message(app, 1, "E: cannot write config");
         break;
     default:
@@ -455,6 +461,7 @@ static int menu_item_checked(const App *app, int action)
     case MENU_ACT_LYRICS: return app->lyrics_enabled;
     case MENU_ACT_COVER: return app->cover_enabled;
     case MENU_ACT_VISUALIZER: return app->visualizer_enabled;
+    case MENU_ACT_STREAMER_MODE: return app->streamer_mode;
     default: return 0;
     }
 }
@@ -1128,6 +1135,8 @@ void ui_draw(App *app)
     int have_cursor = 0;
     double cur_x = 0, cur_y = 0, cur_h = ui->line_h, cur_w = ui->char_w;
     int block_cursor = ui->mode != MODE_INSERT;
+    int cursor_masked = 0;
+    size_t cursor_vis_len = 0;
 
     for (size_t i = ui->first_line;
          i < nlines && (int)(i - ui->first_line) <= visible; i++) {
@@ -1138,7 +1147,17 @@ void ui_draw(App *app)
         size_t len, ls;
         line_bounds(app, i, &text, &len, &ls);
         size_t le = ls + len;
-        layout_set_line(ui, text, len);
+        int is_comment = len > 0 && text[0] == '#';
+        size_t vis_len = len;
+        int masked = 0;
+        if (app->streamer_mode && !is_comment) {
+            const char *q = memchr(text, '?', len);
+            if (q) {
+                vis_len = (size_t)(q - text) + 1;
+                masked = 1;
+            }
+        }
+        layout_set_line(ui, text, vis_len);
         double x = ui->margin - ui->scroll_x;
 
         if ((int)i == playing_line) {
@@ -1159,11 +1178,11 @@ void ui_draw(App *app)
             }
         } else if (has_sel && sel_end > ls && sel_start < ls + len) {
             size_t si = sel_start > ls ? sel_start - ls : 0;
-            size_t ei = sel_end < ls + len ? sel_end - ls : len;
-            if (si > len)
-                si = len;
-            if (ei > len)
-                ei = len;
+            size_t ei = sel_end > ls ? sel_end - ls : 0;
+            if (si > vis_len)
+                si = vis_len;
+            if (ei > vis_len)
+                ei = vis_len;
             if (ei > si) {
                 PangoRectangle r1, r2;
                 pango_layout_index_to_pos(ui->layout, (int)si, &r1);
@@ -1178,18 +1197,22 @@ void ui_draw(App *app)
             }
         }
 
-        int is_comment = len > 0 && text[0] == '#';
         set_color(cr, is_comment ? t->base[3] : t->base[5]);
         cairo_move_to(cr, x, y);
         pango_cairo_show_layout(cr, ui->layout);
 
         if (i == cursor_line) {
+            cursor_masked = masked;
+            cursor_vis_len = vis_len;
             size_t off = tb->cursor;
             if (off < ls)
                 off = ls;
             if (off > ls + len)
                 off = ls + len;
-            int idx = (int)(off - ls);
+            size_t rel = off - ls;
+            if (rel > vis_len)
+                rel = vis_len;
+            int idx = (int)rel;
             PangoRectangle cp;
             pango_layout_index_to_pos(ui->layout, idx, &cp);
             cur_x = x + cp.x / (double)PANGO_SCALE;
@@ -1199,8 +1222,8 @@ void ui_draw(App *app)
                 cur_h = ui->line_h;
             if (block_cursor) {
                 int nextidx = idx;
-                if ((size_t)idx < len) {
-                    size_t n = tb_next_char(text, len, (size_t)idx);
+                if ((size_t)idx < vis_len) {
+                    size_t n = tb_next_char(text, vis_len, (size_t)idx);
                     nextidx = (int)n;
                 }
                 PangoRectangle np;
@@ -1209,6 +1232,16 @@ void ui_draw(App *app)
                 cur_w = w > 1.5 ? w : ui->char_w;
             }
             have_cursor = 1;
+        }
+
+        if (masked) {
+            int ptw = 0, pth = 0;
+            pango_layout_get_pixel_size(ui->layout, &ptw, &pth);
+            (void)pth;
+            set_color(cr, t->base[3]);
+            layout_set_line(ui, "...", 3);
+            cairo_move_to(cr, x + ptw, y);
+            pango_cairo_show_layout(cr, ui->layout);
         }
     }
 
@@ -1222,6 +1255,8 @@ void ui_draw(App *app)
             const char *ctext;
             size_t clen, cls;
             line_bounds(app, cursor_line, &ctext, &clen, &cls);
+            if (cursor_masked && cursor_vis_len < clen)
+                clen = cursor_vis_len;
             layout_set_line(ui, ctext, clen);
             cairo_save(cr);
             cairo_rectangle(cr, cur_x, cy, cur_w, ui->line_h);
@@ -2212,8 +2247,10 @@ void ui_handle_pointer_axis(App *app, double dx, double dy)
     if (ui->pointer_y >= div) {
         if (app->lyrics_enabled && app->lyrics.count > 0 &&
             !app->lyrics.synced) {
-            double step = 3.0 * (ui->lyrics_pt > 0 ? ui->lyrics_pt * 1.5 : 16.0);
-            ui->lyrics_scroll += dy > 0 ? step : -step;
+            /* Scale by the axis value so a wheel notch (dy ~= 15) scrolls
+             * about one lyric line and touchpad deltas stay smooth. */
+            double line_h = ui->lyrics_pt > 0 ? ui->lyrics_pt * 1.5 : 16.0;
+            ui->lyrics_scroll += (dy / 15.0) * line_h;
             if (ui->lyrics_scroll < 0)
                 ui->lyrics_scroll = 0;
             if (ui->lyrics_scroll > ui->lyrics_scroll_max)
