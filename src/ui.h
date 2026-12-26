@@ -16,6 +16,7 @@ void ui_handle_pointer_button(App *app, uint32_t button, int pressed, double x, 
 void ui_handle_pointer_axis(App *app, double dx, double dy);
 void ui_ensure_cursor(App *app);
 void ui_reset_view(App *app);
+void ui_reset_lyrics_scroll(App *app);
 void ui_tick(App *app);
 
 #endif

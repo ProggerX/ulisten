@@ -63,9 +63,10 @@ one is playing and transition without an app-level gap. Manual track changes
 
 The window is split into a playlist pane on top and a resizable lyrics/cover
 pane at the bottom (drag the horizontal divider to resize it). Synced lyrics
-are shown on the left, with the current line highlighted; embedded cover art is
-scaled to the pane on the right and rendered half-transparent. Lyrics and cover
-scale with the pane size.
+are shown on the left, with the current line highlighted and auto-scrolling;
+plain lyrics can be scrolled with the mouse wheel over the bottom pane.
+Embedded cover art is scaled to the pane on the right and rendered
+half-transparent. Lyrics and cover scale with the pane size.
 
 Lyrics are fetched asynchronously from OpenSubsonic
 (`getLyricsBySongId`, when the track URL is a `/rest/stream` URL) and otherwise
@@ -73,6 +74,19 @@ Lyrics are fetched asynchronously from OpenSubsonic
 using the M3U artist/title/duration; LRC timestamps and OpenSubsonic structured
 lyrics are both supported. Plain lyrics are shown as a fallback. For local
 testing, `ULISTEN_LRCLIB_URL` can override the LRCLIB base URL.
+
+### Disabling lyrics/cover
+
+Create `$XDG_CONFIG_HOME/ulisten/config` (or `~/.config/ulisten/config`):
+
+```ini
+lyrics = off
+cover = off
+```
+
+Environment variables `ULISTEN_LYRICS=0` and `ULISTEN_COVER=0` override the
+config file. If both are disabled, the bottom pane is hidden entirely and the
+playlist uses the full window.
 
 Embedded cover art from local files or HTTP streams is decoded by mpv
 (`audio-display=embedded-first`), drawn in the pane, and also exported as a PNG

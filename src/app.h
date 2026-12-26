@@ -33,6 +33,8 @@ typedef struct App {
     int modified;
     int repeat; /* repeat whole playlist */
     int single; /* repeat current track */
+    int lyrics_enabled;
+    int cover_enabled;
     int player_tracks_dirty;
     int64_t tracks_dirty_at_ms;
 

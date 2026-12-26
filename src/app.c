@@ -1,6 +1,7 @@
 #include "app.h"
 
 #include <cairo.h>
+#include <ctype.h>
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -60,6 +61,90 @@ static char *read_file(const char *path, size_t *out_len)
     if (out_len)
         *out_len = len;
     return buf;
+}
+
+static int parse_bool_setting(const char *s)
+{
+    if (!s)
+        return -1;
+    while (*s && isspace((unsigned char)*s))
+        s++;
+    if (strcasecmp(s, "1") == 0 || strcasecmp(s, "on") == 0 ||
+        strcasecmp(s, "true") == 0 || strcasecmp(s, "yes") == 0)
+        return 1;
+    if (strcasecmp(s, "0") == 0 || strcasecmp(s, "off") == 0 ||
+        strcasecmp(s, "false") == 0 || strcasecmp(s, "no") == 0)
+        return 0;
+    return -1;
+}
+
+static void load_config(App *app)
+{
+    app->lyrics_enabled = 1;
+    app->cover_enabled = 1;
+
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char *path = NULL;
+    if (xdg && xdg[0]) {
+        if (asprintf(&path, "%s/ulisten/config", xdg) < 0)
+            path = NULL;
+    } else if (home && home[0]) {
+        if (asprintf(&path, "%s/.config/ulisten/config", home) < 0)
+            path = NULL;
+    }
+    if (path && access(path, R_OK) == 0) {
+        size_t len = 0;
+        char *data = read_file(path, &len);
+        if (data) {
+            char *p = data;
+            while (p && *p) {
+                char *nl = strchr(p, '\n');
+                if (nl)
+                    *nl = '\0';
+                char *line = p;
+                while (*line && isspace((unsigned char)*line))
+                    line++;
+                size_t llen = strlen(line);
+                while (llen > 0 && isspace((unsigned char)line[llen - 1]))
+                    line[--llen] = '\0';
+                if (*line && *line != '#' && *line != ';') {
+                    char *eq = strchr(line, '=');
+                    if (eq) {
+                        *eq = '\0';
+                        char *key = line;
+                        size_t klen = strlen(key);
+                        while (klen > 0 && isspace((unsigned char)key[klen - 1]))
+                            key[--klen] = '\0';
+                        char *val = eq + 1;
+                        while (*val && isspace((unsigned char)*val))
+                            val++;
+                        int b = parse_bool_setting(val);
+                        if (strcasecmp(key, "lyrics") == 0 && b >= 0)
+                            app->lyrics_enabled = b;
+                        else if (strcasecmp(key, "cover") == 0 && b >= 0)
+                            app->cover_enabled = b;
+                    }
+                }
+                p = nl ? nl + 1 : NULL;
+            }
+            free(data);
+        }
+    }
+    free(path);
+
+    const char *env = getenv("ULISTEN_LYRICS");
+    if (env && env[0]) {
+        int b = parse_bool_setting(env);
+        if (b >= 0)
+            app->lyrics_enabled = b;
+    }
+    env = getenv("ULISTEN_COVER");
+    if (env && env[0]) {
+        int b = parse_bool_setting(env);
+        if (b >= 0)
+            app->cover_enabled = b;
+    }
 }
 
 static void load_theme(App *app, const char *theme_path)
@@ -168,6 +253,8 @@ static void app_set_cover(App *app, unsigned char *pixels, int w, int h)
 
 static void app_cover_tick(App *app)
 {
+    if (!app->cover_enabled)
+        return;
     if (!app->player || !app->current_url)
         return;
     if (player_state(app->player) == PLAYER_STOPPED)
@@ -192,11 +279,14 @@ static void app_lyrics_clear(App *app)
     lyrics_free(&app->lyrics);
     app->lyrics_req_id = 0;
     app->lyrics_loading = 0;
+    ui_reset_lyrics_scroll(app);
 }
 
 static void app_lyrics_start(App *app)
 {
     app_lyrics_clear(app);
+    if (!app->lyrics_enabled)
+        return;
     if (!app->playlist || app->current_index < 0 ||
         (size_t)app->current_index >= app->playlist->count)
         return;
@@ -220,6 +310,7 @@ static void app_lyrics_tick(App *app)
             lyrics_free(&app->lyrics);
             app->lyrics = parsed;
             app->lyrics_loading = 0;
+            ui_reset_lyrics_scroll(app);
             app->dirty = 1;
         } else {
             lyrics_free(&parsed);
@@ -567,6 +658,7 @@ static void mpris_op_get_state(void *ud, MprisState *st)
 int app_init(App *app, const char *theme_path)
 {
     memset(app, 0, sizeof(*app));
+    load_config(app);
     playback_report_curl_init();
     tb_init(&app->text);
     theme_default(&app->theme);

@@ -50,7 +50,10 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   undo grouping via `textbuf`), all key/pointer handling. Layout: playlist
   editor on top, resizable bottom pane (drag the divider) with synced lyrics
   on the left and scaled half-transparent cover art on the right; lyrics font
-  and cover scale with pane height. UI constraint: no rounded corners,
+  and cover scale with pane height. Synced lyrics auto-scroll; plain lyrics
+  scroll with the wheel over the bottom pane. Config/env flags in `app.c`
+  (`lyrics`/`cover`, `ULISTEN_LYRICS`/`ULISTEN_COVER`) can disable either, and
+  hide the pane entirely when both are off. UI constraint: no rounded corners,
   gradients, shadows, or decorative spacing — flat rectangles and text only.
 - `src/wayland.c`: raw Wayland client (xdg-shell, xdg-toplevel-icon-v1 icon
   name `ulisten`, reuse/release-synced wl_shm buffers, xkbcommon input + key
@@ -70,7 +73,9 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   `getLyricsBySongId` JSON, and LRCLIB search JSON. OpenSubsonic is tried first
   for `/rest/stream` URLs; LRCLIB uses M3U artist/title/duration and supports
   `ULISTEN_LRCLIB_URL` override for tests. Prefers synced lyrics, plain
-  fallback. Covered by `tests/test_lyrics.c`.
+  fallback. UI stores `lyrics_scroll`/`lyrics_scroll_max` for plain lyrics
+  scrolling and resets it via `ui_reset_lyrics_scroll` on track/lyrics change.
+  Covered by `tests/test_lyrics.c`.
 - Cover art: player enables mpv `audio-display=embedded-first` (`vo=null`, no
   `vid=no`); `player_fetch_cover()` runs `screenshot-raw` and converts the
   frame to BGRX. `app_cover_tick()` retries briefly after track start, writes

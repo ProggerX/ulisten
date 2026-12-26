@@ -59,6 +59,8 @@ struct Ui {
     PangoFontDescription *lyrics_font;
     PangoLayout *lyrics_layout;
     int lyrics_pt;
+    double lyrics_scroll;
+    double lyrics_scroll_max;
 
     UiMode mode;
     char pending_op; /* 'g', 'd', 'y' */
@@ -215,8 +217,15 @@ static void line_bounds(App *app, size_t line, const char **text, size_t *len,
         *ls_out = ls;
 }
 
+static int pane_visible(const App *app)
+{
+    return app && (app->lyrics_enabled || app->cover_enabled);
+}
+
 static double pane_height_clamped(Ui *ui, int height)
 {
+    if (!pane_visible(ui->app))
+        return 0.0;
     double max_h = (double)height - ui->editor_top - 3.0 * ui->line_h;
     if (max_h < 40.0)
         max_h = 40.0;
@@ -381,6 +390,8 @@ static void draw_lyrics_pane(App *app, Ui *ui, cairo_t *cr,
     }
 
     if (app->lyrics_loading || app->lyrics.count == 0) {
+        ui->lyrics_scroll = 0;
+        ui->lyrics_scroll_max = 0;
         const char *msg = app->lyrics_loading ? "loading lyrics..."
                                               : "no lyrics";
         pango_layout_set_width(ui->lyrics_layout, -1);
@@ -425,46 +436,77 @@ static void draw_lyrics_pane(App *app, Ui *ui, cairo_t *cr,
 
     size_t start = 0, end = 0;
     int total_h = 0;
-    if (app->lyrics.synced && current >= 0) {
-        start = end = (size_t)current;
-        total_h = heights[start];
-        for (;;) {
-            int added = 0;
-            if (start > 0 && total_h + heights[start - 1] <= (int)h) {
-                start--;
-                total_h += heights[start];
-                added = 1;
+    if (app->lyrics.synced) {
+        ui->lyrics_scroll = 0;
+        ui->lyrics_scroll_max = 0;
+        if (current >= 0) {
+            start = end = (size_t)current;
+            total_h = heights[start];
+            for (;;) {
+                int added = 0;
+                if (start > 0 && total_h + heights[start - 1] <= (int)h) {
+                    start--;
+                    total_h += heights[start];
+                    added = 1;
+                }
+                if (end + 1 < n && total_h + heights[end + 1] <= (int)h) {
+                    total_h += heights[end + 1];
+                    end++;
+                    added = 1;
+                }
+                if (!added)
+                    break;
             }
-            if (end + 1 < n && total_h + heights[end + 1] <= (int)h) {
-                total_h += heights[end + 1];
-                end++;
-                added = 1;
-            }
-            if (!added)
-                break;
-        }
-        end++;
-    } else {
-        while (end < n && total_h + heights[end] <= (int)h) {
-            total_h += heights[end];
             end++;
+        } else {
+            while (end < n && total_h + heights[end] <= (int)h) {
+                total_h += heights[end];
+                end++;
+            }
+            if (end == 0 && n > 0) {
+                end = 1;
+                total_h = heights[0];
+            }
         }
-        if (end == 0 && n > 0) {
-            end = 1;
-            total_h = heights[0];
-        }
+    } else {
+        for (size_t i = 0; i < n; i++)
+            total_h += heights[i];
+        ui->lyrics_scroll_max =
+            total_h > (int)h ? (double)(total_h - (int)h) : 0.0;
+        if (ui->lyrics_scroll < 0)
+            ui->lyrics_scroll = 0;
+        if (ui->lyrics_scroll > ui->lyrics_scroll_max)
+            ui->lyrics_scroll = ui->lyrics_scroll_max;
+        start = 0;
+        end = n;
     }
 
     cairo_save(cr);
     cairo_rectangle(cr, x, y, w, h);
     cairo_clip(cr);
-    double ycur = y + (total_h < (int)h ? (h - total_h) / 2.0 : 0.0);
-    for (size_t i = start; i < end; i++) {
-        int active = app->lyrics.synced && (int)i == current;
-        set_color(cr, active ? t->base[11] : t->base[5]);
-        cairo_move_to(cr, x, ycur);
-        pango_cairo_show_layout(cr, lays[i]);
-        ycur += heights[i];
+    if (app->lyrics.synced) {
+        double ycur = y + (total_h < (int)h ? (h - total_h) / 2.0 : 0.0);
+        for (size_t i = start; i < end; i++) {
+            int active = (int)i == current;
+            set_color(cr, active ? t->base[11] : t->base[5]);
+            cairo_move_to(cr, x, ycur);
+            pango_cairo_show_layout(cr, lays[i]);
+            ycur += heights[i];
+        }
+    } else {
+        double ycur;
+        if (total_h <= (int)h)
+            ycur = y + (h - total_h) / 2.0;
+        else
+            ycur = y - ui->lyrics_scroll;
+        for (size_t i = 0; i < n; i++) {
+            if (ycur + heights[i] >= y && ycur <= y + h) {
+                set_color(cr, t->base[5]);
+                cairo_move_to(cr, x, ycur);
+                pango_cairo_show_layout(cr, lays[i]);
+            }
+            ycur += heights[i];
+        }
     }
     cairo_restore(cr);
 
@@ -533,6 +575,14 @@ void ui_ensure_cursor(App *app)
         app->ui->ensure_cursor = 1;
         app->dirty = 1;
     }
+}
+
+void ui_reset_lyrics_scroll(App *app)
+{
+    if (!app || !app->ui)
+        return;
+    app->ui->lyrics_scroll = 0;
+    app->dirty = 1;
 }
 
 void ui_reset_view(App *app)
@@ -792,56 +842,62 @@ void ui_draw(App *app)
     cairo_restore(cr);
 
     /* Bottom pane: divider, lyrics and cover art. */
-    set_color(cr, t->base[2]);
-    cairo_rectangle(cr, 0, div_y, width, 1);
-    cairo_fill(cr);
-    cairo_save(cr);
-    cairo_rectangle(cr, 0, div_y + 1, width, height - div_y - 1);
-    cairo_clip(cr);
-    double pane_top = div_y + 1;
-    double bottom_h = height - pane_top;
-    double cover_x = 0, cover_y = 0, cover_w = 0, cover_h = 0;
-    int have_cover = 0;
-    if (app->cover_pixels && app->cover_w > 0 && app->cover_h > 0) {
-        double box = bottom_h - 2 * ui->margin;
-        double max_box = width * 0.42;
-        if (box > max_box)
-            box = max_box;
-        if (box >= 16) {
-            int max_src =
-                app->cover_w > app->cover_h ? app->cover_w : app->cover_h;
-            double scale = box / max_src;
-            cover_w = app->cover_w * scale;
-            cover_h = app->cover_h * scale;
-            cover_x = width - ui->margin - cover_w;
-            cover_y = pane_top + (bottom_h - cover_h) / 2.0;
-            have_cover = 1;
+    if (pane_h > 0) {
+        set_color(cr, t->base[2]);
+        cairo_rectangle(cr, 0, div_y, width, 1);
+        cairo_fill(cr);
+        cairo_save(cr);
+        cairo_rectangle(cr, 0, div_y + 1, width, height - div_y - 1);
+        cairo_clip(cr);
+        double pane_top = div_y + 1;
+        double bottom_h = height - pane_top;
+        double cover_x = 0, cover_y = 0, cover_w = 0, cover_h = 0;
+        int have_cover = 0;
+        if (app->cover_enabled && app->cover_pixels && app->cover_w > 0 &&
+            app->cover_h > 0) {
+            double box = bottom_h - 2 * ui->margin;
+            double max_box = width * 0.42;
+            if (box > max_box)
+                box = max_box;
+            if (box >= 16) {
+                int max_src =
+                    app->cover_w > app->cover_h ? app->cover_w : app->cover_h;
+                double scale = box / max_src;
+                cover_w = app->cover_w * scale;
+                cover_h = app->cover_h * scale;
+                cover_x = width - ui->margin - cover_w;
+                cover_y = pane_top + (bottom_h - cover_h) / 2.0;
+                have_cover = 1;
+            }
         }
-    }
-    double lx = ui->margin;
-    double ly = pane_top + ui->margin;
-    double lw = width - 2 * ui->margin;
-    if (have_cover)
-        lw = cover_x - ui->margin - lx;
-    double lh = bottom_h - 2 * ui->margin;
-    if (lw > 16 && lh > 8)
-        draw_lyrics_pane(app, ui, cr, lx, ly, lw, lh, bottom_h);
-    if (have_cover) {
-        cairo_surface_t *cs = cairo_image_surface_create_for_data(
-            app->cover_pixels, CAIRO_FORMAT_RGB24, app->cover_w,
-            app->cover_h, app->cover_w * 4);
-        if (cairo_surface_status(cs) == CAIRO_STATUS_SUCCESS) {
-            cairo_save(cr);
-            cairo_translate(cr, cover_x, cover_y);
-            cairo_scale(cr, cover_w / app->cover_w, cover_h / app->cover_h);
-            cairo_set_source_surface(cr, cs, 0, 0);
-            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
-            cairo_paint_with_alpha(cr, 0.5);
-            cairo_restore(cr);
+        if (app->lyrics_enabled) {
+            double lx = ui->margin;
+            double ly = pane_top + ui->margin;
+            double lw = width - 2 * ui->margin;
+            if (have_cover)
+                lw = cover_x - ui->margin - lx;
+            double lh = bottom_h - 2 * ui->margin;
+            if (lw > 16 && lh > 8)
+                draw_lyrics_pane(app, ui, cr, lx, ly, lw, lh, bottom_h);
         }
-        cairo_surface_destroy(cs);
+        if (have_cover) {
+            cairo_surface_t *cs = cairo_image_surface_create_for_data(
+                app->cover_pixels, CAIRO_FORMAT_RGB24, app->cover_w,
+                app->cover_h, app->cover_w * 4);
+            if (cairo_surface_status(cs) == CAIRO_STATUS_SUCCESS) {
+                cairo_save(cr);
+                cairo_translate(cr, cover_x, cover_y);
+                cairo_scale(cr, cover_w / app->cover_w, cover_h / app->cover_h);
+                cairo_set_source_surface(cr, cs, 0, 0);
+                cairo_pattern_set_filter(cairo_get_source(cr),
+                                         CAIRO_FILTER_BILINEAR);
+                cairo_paint_with_alpha(cr, 0.5);
+                cairo_restore(cr);
+            }
+            cairo_surface_destroy(cs);
+        }
+        cairo_restore(cr);
     }
-    cairo_restore(cr);
 
     wl_window_end_frame(app->window, cr);
 }
@@ -1541,7 +1597,7 @@ void ui_handle_pointer_button(App *app, uint32_t button, int pressed, double x, 
         }
         if (button == BTN_LEFT) {
             double div = divider_y_pos(app);
-            if (fabs(y - div) <= 5.0) {
+            if (pane_visible(app) && fabs(y - div) <= 5.0) {
                 ui->resizing_pane = 1;
                 ui->pointer_down = 1;
                 ui->dragging = 0;
@@ -1606,8 +1662,20 @@ void ui_handle_pointer_axis(App *app, double dx, double dy)
     Ui *ui = app->ui;
     if (!ui || dy == 0)
         return;
-    if (ui->pointer_y >= divider_y_pos(app))
+    double div = divider_y_pos(app);
+    if (ui->pointer_y >= div) {
+        if (app->lyrics_enabled && app->lyrics.count > 0 &&
+            !app->lyrics.synced) {
+            double step = 3.0 * (ui->lyrics_pt > 0 ? ui->lyrics_pt * 1.5 : 16.0);
+            ui->lyrics_scroll += dy > 0 ? step : -step;
+            if (ui->lyrics_scroll < 0)
+                ui->lyrics_scroll = 0;
+            if (ui->lyrics_scroll > ui->lyrics_scroll_max)
+                ui->lyrics_scroll = ui->lyrics_scroll_max;
+            app->dirty = 1;
+        }
         return;
+    }
     size_t nlines = tb_line_count(&app->text);
     long delta = dy > 0 ? 3 : -3;
     long nl = (long)nlines - 1;
