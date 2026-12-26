@@ -90,7 +90,8 @@ Environment variables `ULISTEN_LYRICS=0`, `ULISTEN_COVER=0` and
 disabled, the bottom pane is hidden entirely and the playlist uses the full
 window. The same settings can be toggled live from the right-click menu
 (`settings` -> checkboxes for `lyrics`, `cover` and `visualizer`); toggling
-updates the config file in place.
+updates the config file in place. External edits to the config file are also
+picked up automatically while running.
 
 Embedded cover art from local files or HTTP streams is decoded by mpv
 (`audio-display=embedded-first`), drawn in the pane, and also exported as a PNG
@@ -169,7 +170,10 @@ Base16 YAML schemes (`palette` with `base00`..`base0F`, optional `scheme` or
 `name`, and `author`). The built-in default is **Gruvbox Material Dark, Medium**
 (from tinted-theming, also in `themes/gruvbox-material-dark-medium.yaml`).
 Load another with `--theme FILE`, `ULISTEN_THEME=FILE`, or place it at
-`~/.config/ulisten/theme.yaml`. More examples in `themes/`.
+`~/.config/ulisten/theme.yaml`. More examples in `themes/`. The active theme
+file is watched and reloaded automatically when edited; if it is missing or
+malformed, ulisten falls back to the built-in default theme until the file is
+valid again.
 
 Roles: base00 background, base01 top bar/playing line, base02 selection and
 dividers, base03 comments/dim text/mode label, base05 editor/status text,

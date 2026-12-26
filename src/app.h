@@ -16,6 +16,15 @@ typedef struct WlWindow WlWindow;
 typedef struct Mpris Mpris;
 typedef struct Visualizer Visualizer;
 
+typedef struct FileStamp {
+    int exists;
+    uint64_t dev;
+    uint64_t ino;
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+    int64_t size;
+} FileStamp;
+
 typedef struct App {
     TextBuffer text;
     M3uPlaylist *playlist;
@@ -61,6 +70,11 @@ typedef struct App {
 
     long ui_last_sec;
     int ui_last_lyric_line;
+
+    char *theme_path;
+    FileStamp theme_stamp;
+    FileStamp config_stamp;
+    int64_t watch_next_ms;
 } App;
 
 int app_init(App *app, const char *theme_path);

@@ -99,6 +99,30 @@ static int parse_bool_setting(const char *s)
     return -1;
 }
 
+static int file_stamp(const char *path, FileStamp *st)
+{
+    memset(st, 0, sizeof(*st));
+    if (!path)
+        return 0;
+    struct stat sb;
+    if (stat(path, &sb) != 0)
+        return 0;
+    st->exists = 1;
+    st->dev = (uint64_t)sb.st_dev;
+    st->ino = (uint64_t)sb.st_ino;
+    st->mtime_sec = (int64_t)sb.st_mtim.tv_sec;
+    st->mtime_nsec = (int64_t)sb.st_mtim.tv_nsec;
+    st->size = (int64_t)sb.st_size;
+    return 1;
+}
+
+static int stamp_equal(const FileStamp *a, const FileStamp *b)
+{
+    return a->exists == b->exists && a->dev == b->dev && a->ino == b->ino &&
+           a->mtime_sec == b->mtime_sec && a->mtime_nsec == b->mtime_nsec &&
+           a->size == b->size;
+}
+
 static char *config_file_path(void)
 {
     const char *xdg = getenv("XDG_CONFIG_HOME");
@@ -114,73 +138,98 @@ static char *config_file_path(void)
     return path;
 }
 
-static void load_config(App *app)
+typedef struct ConfigValues {
+    int lyrics_enabled;
+    int cover_enabled;
+    int visualizer_enabled;
+} ConfigValues;
+
+static void config_defaults(ConfigValues *v)
 {
-    app->lyrics_enabled = 1;
-    app->cover_enabled = 1;
-    app->visualizer_enabled = 1;
+    v->lyrics_enabled = 1;
+    v->cover_enabled = 1;
+    v->visualizer_enabled = 1;
+}
 
-    char *path = config_file_path();
-    if (path && access(path, R_OK) == 0) {
-        size_t len = 0;
-        char *data = read_file(path, &len);
-        if (data) {
-            char *p = data;
-            while (p && *p) {
-                char *nl = strchr(p, '\n');
-                if (nl)
-                    *nl = '\0';
-                char *line = p;
-                while (*line && isspace((unsigned char)*line))
-                    line++;
-                size_t llen = strlen(line);
-                while (llen > 0 && isspace((unsigned char)line[llen - 1]))
-                    line[--llen] = '\0';
-                if (*line && *line != '#' && *line != ';') {
-                    char *eq = strchr(line, '=');
-                    if (eq) {
-                        *eq = '\0';
-                        char *key = line;
-                        size_t klen = strlen(key);
-                        while (klen > 0 && isspace((unsigned char)key[klen - 1]))
-                            key[--klen] = '\0';
-                        char *val = eq + 1;
-                        while (*val && isspace((unsigned char)*val))
-                            val++;
-                        int b = parse_bool_setting(val);
-                        if (strcasecmp(key, "lyrics") == 0 && b >= 0)
-                            app->lyrics_enabled = b;
-                        else if (strcasecmp(key, "cover") == 0 && b >= 0)
-                            app->cover_enabled = b;
-                        else if (strcasecmp(key, "visualizer") == 0 && b >= 0)
-                            app->visualizer_enabled = b;
-                    }
-                }
-                p = nl ? nl + 1 : NULL;
+static void config_read_file(const char *path, ConfigValues *v)
+{
+    if (!path || access(path, R_OK) != 0)
+        return;
+    size_t len = 0;
+    char *data = read_file(path, &len);
+    if (!data)
+        return;
+    char *p = data;
+    while (p && *p) {
+        char *nl = strchr(p, '\n');
+        if (nl)
+            *nl = '\0';
+        char *line = p;
+        while (*line && isspace((unsigned char)*line))
+            line++;
+        size_t llen = strlen(line);
+        while (llen > 0 && isspace((unsigned char)line[llen - 1]))
+            line[--llen] = '\0';
+        if (*line && *line != '#' && *line != ';') {
+            char *eq = strchr(line, '=');
+            if (eq) {
+                *eq = '\0';
+                char *key = line;
+                size_t klen = strlen(key);
+                while (klen > 0 && isspace((unsigned char)key[klen - 1]))
+                    key[--klen] = '\0';
+                char *val = eq + 1;
+                while (*val && isspace((unsigned char)*val))
+                    val++;
+                int b = parse_bool_setting(val);
+                if (strcasecmp(key, "lyrics") == 0 && b >= 0)
+                    v->lyrics_enabled = b;
+                else if (strcasecmp(key, "cover") == 0 && b >= 0)
+                    v->cover_enabled = b;
+                else if (strcasecmp(key, "visualizer") == 0 && b >= 0)
+                    v->visualizer_enabled = b;
             }
-            free(data);
         }
+        p = nl ? nl + 1 : NULL;
     }
-    free(path);
+    free(data);
+}
 
+static void config_apply_env(ConfigValues *v)
+{
     const char *env = getenv("ULISTEN_LYRICS");
     if (env && env[0]) {
         int b = parse_bool_setting(env);
         if (b >= 0)
-            app->lyrics_enabled = b;
+            v->lyrics_enabled = b;
     }
     env = getenv("ULISTEN_COVER");
     if (env && env[0]) {
         int b = parse_bool_setting(env);
         if (b >= 0)
-            app->cover_enabled = b;
+            v->cover_enabled = b;
     }
     env = getenv("ULISTEN_VISUALIZER");
     if (env && env[0]) {
         int b = parse_bool_setting(env);
         if (b >= 0)
-            app->visualizer_enabled = b;
+            v->visualizer_enabled = b;
     }
+}
+
+static void load_config(App *app)
+{
+    ConfigValues v;
+    config_defaults(&v);
+    char *path = config_file_path();
+    config_read_file(path, &v);
+    config_apply_env(&v);
+    app->lyrics_enabled = v.lyrics_enabled;
+    app->cover_enabled = v.cover_enabled;
+    app->visualizer_enabled = v.visualizer_enabled;
+    if (path)
+        file_stamp(path, &app->config_stamp);
+    free(path);
 }
 
 static void mkdir_p(const char *dir)
@@ -333,49 +382,53 @@ int app_save_config(App *app)
     if (fclose(fp) != 0)
         bad = 1;
     free(out);
+    if (!bad)
+        file_stamp(path, &app->config_stamp);
     free(path);
     return bad ? -1 : 0;
 }
 
-static void load_theme(App *app, const char *theme_path)
+static char *resolve_theme_path(const char *theme_path)
 {
     const char *path = theme_path;
-    char *alloc = NULL;
     if (!path) {
         const char *env = getenv("ULISTEN_THEME");
         if (env && env[0])
             path = env;
     }
-    if (!path) {
-        const char *xdg = getenv("XDG_CONFIG_HOME");
-        const char *home = getenv("HOME");
-        if (xdg && xdg[0]) {
-            if (asprintf(&alloc, "%s/ulisten/theme.yaml", xdg) < 0)
-                alloc = NULL;
-        } else if (home && home[0]) {
-            if (asprintf(&alloc, "%s/.config/ulisten/theme.yaml", home) < 0)
-                alloc = NULL;
-        }
-        if (alloc && access(alloc, R_OK) != 0) {
-            free(alloc);
+    if (path)
+        return app_expand_path(path);
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char *alloc = NULL;
+    if (xdg && xdg[0]) {
+        if (asprintf(&alloc, "%s/ulisten/theme.yaml", xdg) < 0)
             alloc = NULL;
-        }
-        path = alloc;
+    } else if (home && home[0]) {
+        if (asprintf(&alloc, "%s/.config/ulisten/theme.yaml", home) < 0)
+            alloc = NULL;
     }
-    char *expanded = NULL;
-    if (path) {
-        expanded = app_expand_path(path);
-        if (expanded)
-            path = expanded;
-        char *err = NULL;
-        if (theme_load_yaml(&app->theme, path, &err) != 0) {
-            fprintf(stderr, "ulisten: theme %s: %s\n", path,
-                    err ? err : "failed to load");
-            free(err);
-        }
+    return alloc;
+}
+
+static void load_theme(App *app, const char *theme_path)
+{
+    char *path = resolve_theme_path(theme_path);
+    free(app->theme_path);
+    app->theme_path = path;
+    if (!path) {
+        memset(&app->theme_stamp, 0, sizeof(app->theme_stamp));
+        return;
     }
-    free(expanded);
-    free(alloc);
+    file_stamp(path, &app->theme_stamp);
+    if (!app->theme_stamp.exists)
+        return;
+    char *err = NULL;
+    if (theme_load_yaml(&app->theme, path, &err) != 0) {
+        fprintf(stderr, "ulisten: theme %s: %s\n", path,
+                err ? err : "failed to load");
+        free(err);
+    }
 }
 
 enum {
@@ -1009,6 +1062,8 @@ void app_free(App *app)
     app->source_path = NULL;
     tb_free(&app->text);
     theme_free(&app->theme);
+    free(app->theme_path);
+    app->theme_path = NULL;
 }
 
 static void app_sync_player_tracks(App *app)
@@ -1565,6 +1620,83 @@ static void app_ui_tick(App *app)
     }
 }
 
+static void app_apply_config_values(App *app, const ConfigValues *v)
+{
+    if (v->lyrics_enabled != app->lyrics_enabled) {
+        app->lyrics_enabled = v->lyrics_enabled;
+        if (!app->lyrics_enabled) {
+            app_lyrics_clear(app);
+        } else if (app->current_url && app->player &&
+                   player_state(app->player) != PLAYER_STOPPED) {
+            app_lyrics_start(app);
+        }
+        app->dirty = 1;
+    }
+    if (v->cover_enabled != app->cover_enabled) {
+        app->cover_enabled = v->cover_enabled;
+        if (!app->cover_enabled) {
+            app_cover_clear(app);
+        } else {
+            app->cover_attempts = 0;
+            app->cover_next_try_ms = 0;
+        }
+        app->dirty = 1;
+    }
+    if (v->visualizer_enabled != app->visualizer_enabled) {
+        app->visualizer_enabled = v->visualizer_enabled;
+        if (!app->visualizer_enabled)
+            visualizer_stop(app->visualizer);
+        app->dirty = 1;
+    }
+}
+
+/* Poll theme and config files for external edits (hot reload). */
+static void app_watch_tick(App *app)
+{
+    int64_t now = app_now_ms();
+    if (now < app->watch_next_ms)
+        return;
+    app->watch_next_ms = now + 200;
+
+    if (app->theme_path) {
+        FileStamp st;
+        file_stamp(app->theme_path, &st);
+        if (!stamp_equal(&st, &app->theme_stamp)) {
+            app->theme_stamp = st;
+            int loaded = 0;
+            char *err = NULL;
+            if (st.exists &&
+                theme_load_yaml(&app->theme, app->theme_path, &err) == 0) {
+                loaded = 1;
+            } else if (st.exists) {
+                fprintf(stderr, "ulisten: theme %s: %s\n", app->theme_path,
+                        err ? err : "failed to load");
+            }
+            free(err);
+            if (!loaded) {
+                theme_free(&app->theme);
+                theme_default(&app->theme);
+            }
+            app->dirty = 1;
+        }
+    }
+
+    char *path = config_file_path();
+    if (path) {
+        FileStamp st;
+        file_stamp(path, &st);
+        if (!stamp_equal(&st, &app->config_stamp)) {
+            app->config_stamp = st;
+            ConfigValues v;
+            config_defaults(&v);
+            config_read_file(path, &v);
+            config_apply_env(&v);
+            app_apply_config_values(app, &v);
+        }
+        free(path);
+    }
+}
+
 int app_run(App *app)
 {
     while (app->running) {
@@ -1574,6 +1706,7 @@ int app_run(App *app)
         if (visualizer_tick(app->visualizer,
                             app->visualizer_enabled && playing))
             app->dirty = 1;
+        app_watch_tick(app);
         app_sync_player_if_due(app);
         app_report_tick(app);
         app_cover_tick(app);
