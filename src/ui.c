@@ -353,10 +353,32 @@ static size_t char_len_at(const TextBuffer *tb, size_t pos)
     return tb_next_char(tb->data, tb->len, pos) - pos;
 }
 
-/* Visual mode selection includes the character under the cursor. */
+/* Visual mode selection includes the character under the cursor; linewise
+ * visual (V) always selects complete lines from the anchor line to cursor line. */
 static void visual_range(const App *app, size_t *start, size_t *end)
 {
+    const Ui *ui = app->ui;
     const TextBuffer *tb = &app->text;
+    if (ui->mode == MODE_VISUAL && ui->visual_linewise) {
+        size_t la = tb_line_of_offset(tb, tb->anchor);
+        size_t lc = tb_line_of_offset(tb, tb->cursor);
+        if (la > lc) {
+            size_t tmp = la;
+            la = lc;
+            lc = tmp;
+        }
+        *start = tb_line_start_at(tb, la);
+        size_t nlines = tb_line_count(tb);
+        if (lc + 1 < nlines)
+            *end = tb_line_start_at(tb, lc + 1);
+        else
+            *end = tb->len;
+        if (*end > tb->len)
+            *end = tb->len;
+        if (*end < *start)
+            *end = *start;
+        return;
+    }
     size_t a = tb->anchor;
     size_t c = tb->cursor;
     if (c >= a) {
@@ -600,7 +622,7 @@ static const char *mode_name(const Ui *ui)
 {
     switch (ui->mode) {
     case MODE_INSERT: return "INSERT";
-    case MODE_VISUAL: return "VISUAL";
+    case MODE_VISUAL: return ui->visual_linewise ? "VLINE" : "VISUAL";
     case MODE_COMMAND: return "COMMAND";
     default: return "NORMAL";
     }
@@ -1099,6 +1121,8 @@ void ui_draw(App *app)
     size_t cursor_line = tb_line_of_offset(tb, tb->cursor);
     size_t sel_start = 0, sel_end = 0;
     int has_sel = active_selection(app, &sel_start, &sel_end);
+    int sel_linewise = has_sel && ui->mode == MODE_VISUAL &&
+                       ui->visual_linewise;
 
     int visible = editor_visible_lines(app);
     int have_cursor = 0;
@@ -1113,6 +1137,7 @@ void ui_draw(App *app)
         const char *text;
         size_t len, ls;
         line_bounds(app, i, &text, &len, &ls);
+        size_t le = ls + len;
         layout_set_line(ui, text, len);
         double x = ui->margin - ui->scroll_x;
 
@@ -1125,7 +1150,14 @@ void ui_draw(App *app)
             cairo_fill(cr);
         }
 
-        if (has_sel && sel_end > ls && sel_start < ls + len) {
+        if (sel_linewise) {
+            size_t line_span_end = le < tb->len ? le + 1 : le;
+            if (sel_end > ls && sel_start < line_span_end) {
+                set_color(cr, t->base[2]);
+                cairo_rectangle(cr, 0, y, width, ui->line_h);
+                cairo_fill(cr);
+            }
+        } else if (has_sel && sel_end > ls && sel_start < ls + len) {
             size_t si = sel_start > ls ? sel_start - ls : 0;
             size_t ei = sel_end < ls + len ? sel_end - ls : len;
             if (si > len)
@@ -2693,14 +2725,7 @@ static void handle_normal_key(App *app, uint32_t keysym, const char *text, uint3
         take_count(ui);
         ui->mode = MODE_VISUAL;
         ui->visual_linewise = keysym == XKB_KEY_V;
-        if (keysym == XKB_KEY_V) {
-            size_t ls = tb_line_start(tb, tb->cursor);
-            size_t le = tb_line_end(tb, ls);
-            tb->anchor = ls;
-            tb->cursor = le;
-        } else {
-            tb->anchor = tb->cursor;
-        }
+        tb->anchor = tb->cursor;
         tb->goal_set = 0;
         ui->ensure_cursor = 1;
         app->dirty = 1;
