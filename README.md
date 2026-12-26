@@ -8,9 +8,45 @@
 > security issues, and questionable design decisions. Read, audit, and test
 > everything before trusting it.
 
+> [!NOTE]
+> The project owner really loves the end result — while knowing absolutely
+> nothing about the codebase.
+
 Minimal music player for M3U playlists: C, raw Wayland with software rendering
 (wl_shm + Cairo/Pango), libmpv audio, MPRIS control, base16 YAML themes, and a
 vim-style playlist text editor.
+
+## Features
+
+- **Raw Wayland, zero toolkit** — no GTK/Qt/Electron; just `wl_shm`, Cairo,
+  Pango and software rendering.
+- **Flat, minimal UI** — plain rectangles and text, no rounded corners,
+  gradients, shadows or decorative chrome.
+- **Vim-style playlist editor** — modal NORMAL/INSERT/VISUAL/VLINE/COMMAND
+  modes, counts, undo/redo, yanks/deletes, `unnamedplus`-style shared clipboard,
+  ex commands, mouse selection and linewise visual editing.
+- **M3U is the source of truth** — track metadata, durations, per-stream
+  headers, drag-and-drop and clipboard paste of playlists, and tilde (`~`)
+  paths in `:w`/`:e`/CLI/theme arguments.
+- **Gapless libmpv playback** — local files and HTTP streams with prefetch,
+  repeat-playlist, single-track repeat, seek, volume and fast track switching.
+- **Lyrics and cover art** — synced LRC/OpenSubsonic/LRCLIB lyrics, plain
+  lyrics fallback with smooth scrolling, resizable lyrics/cover pane, embedded
+  cover art also exported for MPRIS.
+- **Optional cava visualizer** — half-transparent flat bars at the bottom of
+  the playlist pane when `cava` is available; zero dependency if it isn't.
+- **Streamer mode** — hides ugly URL query arguments behind a dim `...` while
+  keeping the real playlist data untouched.
+- **Base16 YAML themes** — built-in Gruvbox Material Dark, extra themes in
+  `themes/`, and automatic hot reload when the active theme file changes.
+- **Hot-reloading config** — edit `lyrics`, `cover`, `visualizer` and
+  `streamer_mode` from the file or the right-click settings menu.
+- **Right-click menu** — seek ±5s, repeat, single, and flat checkbox settings,
+  all without leaving the mouse.
+- **MPRIS & OpenSubsonic** — `playerctl`-controllable MPRIS interface plus
+  `playbackReport` scrobbling/now-playing for `/rest/stream` URLs.
+- **Lightweight** — near-idle when paused and around 1% of one core while
+  playing, with the optional visualizer adding only a little more.
 
 ## Build
 
