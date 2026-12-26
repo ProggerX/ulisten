@@ -23,6 +23,7 @@ typedef struct {
     void (*on_pointer_leave)(void *ud);
     void (*on_drop_data)(void *ud, const char *mime, const char *data, size_t len);
     void (*on_paste_data)(void *ud, const char *mime, const char *data, size_t len);
+    void (*on_selection_changed)(void *ud);
     void (*on_resize)(void *ud, int width, int height);
     void (*on_close)(void *ud);
     void (*on_redraw)(void *ud);
@@ -46,7 +47,7 @@ int wl_window_next_timeout_ms(WlWindow *w);
 void wl_window_tick(WlWindow *w);
 
 void wl_window_copy(WlWindow *w, const char *text, size_t len);
-void wl_window_paste(WlWindow *w);
+int wl_window_paste(WlWindow *w);
 int wl_window_paste_fd(const WlWindow *w);
 void wl_window_handle_paste_fd(WlWindow *w);
 int wl_window_drop_fd(const WlWindow *w);

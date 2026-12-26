@@ -108,6 +108,11 @@ struct Ui {
     double menu_x;
     double menu_y;
 
+    int clipboard_stale;
+    int vim_paste_pending;
+    int vim_paste_before;
+    int vim_paste_visual;
+
     UiMode mode;
     char pending_op; /* 'g', 'd', 'y' */
     int count;
@@ -379,6 +384,8 @@ static int active_selection(const App *app, size_t *start, size_t *end)
     return 0;
 }
 
+static void set_yank(App *app, const char *data, size_t len, int linewise);
+
 static int copy_or_cut_selection(App *app, int cut)
 {
     Ui *ui = app->ui;
@@ -387,7 +394,9 @@ static int copy_or_cut_selection(App *app, int cut)
     if (!active_selection(app, &s, &e))
         return 0;
     const char *base = tb->data ? tb->data : "";
-    wl_window_copy(app->window, base + s, e - s);
+    int linewise = e > s && base[e - 1] == '\n' &&
+                   s == tb_line_start(tb, s);
+    set_yank(app, base + s, e - s, linewise);
     if (cut) {
         tb->anchor = s;
         tb->cursor = e;
@@ -862,6 +871,7 @@ Ui *ui_new(App *app)
     pango_layout_set_font_description(ui->lyrics_layout, ui->lyrics_font);
     ui->lyrics_pt = 11;
     ui->ensure_cursor = 1;
+    ui->clipboard_stale = 1;
     return ui;
 }
 
@@ -1436,7 +1446,7 @@ static int take_count(Ui *ui)
 
 /* --- yank / delete / paste --- */
 
-static void set_yank(App *app, const char *data, size_t len, int linewise)
+static void yank_store(App *app, const char *data, size_t len, int linewise)
 {
     Ui *ui = app->ui;
     char *copy = malloc(len + 1);
@@ -1449,6 +1459,18 @@ static void set_yank(App *app, const char *data, size_t len, int linewise)
     ui->yank = copy;
     ui->yank_len = len;
     ui->yank_linewise = linewise;
+}
+
+/* unnamedplus-style register: every yank/delete/copy also updates the
+ * Wayland clipboard, and the clipboard is read back when it changes
+ * externally. */
+static void set_yank(App *app, const char *data, size_t len, int linewise)
+{
+    yank_store(app, data, len, linewise);
+    Ui *ui = app->ui;
+    if (app->window)
+        wl_window_copy(app->window, ui->yank, ui->yank_len);
+    ui->clipboard_stale = 0;
 }
 
 static void yank_lines(App *app, int count)
@@ -1624,6 +1646,73 @@ static void exit_visual(App *app)
     ui->count = 0;
     app->text.anchor = app->text.cursor;
     app->dirty = 1;
+}
+
+static void do_vim_paste(App *app, int before, int replace_visual)
+{
+    Ui *ui = app->ui;
+    if (!ui->yank)
+        return;
+    if (replace_visual) {
+        size_t s = 0, e = 0;
+        if (active_selection(app, &s, &e)) {
+            TextBuffer *tb = &app->text;
+            tb->anchor = s;
+            tb->cursor = e;
+            tb_delete(tb);
+            tb->anchor = tb->cursor;
+        }
+        exit_visual(app);
+    }
+    paste_register(app, before);
+}
+
+static void request_vim_paste(App *app, int before, int replace_visual)
+{
+    Ui *ui = app->ui;
+    if (!ui->clipboard_stale) {
+        do_vim_paste(app, before, replace_visual);
+        return;
+    }
+    ui->vim_paste_pending = 1;
+    ui->vim_paste_before = before;
+    ui->vim_paste_visual = replace_visual;
+    if (!wl_window_paste(app->window)) {
+        ui->vim_paste_pending = 0;
+        ui->vim_paste_before = 0;
+        ui->vim_paste_visual = 0;
+        do_vim_paste(app, before, replace_visual);
+    }
+}
+
+void ui_handle_selection_changed(App *app)
+{
+    Ui *ui = app ? app->ui : NULL;
+    if (!ui)
+        return;
+    ui->clipboard_stale = 1;
+}
+
+int ui_handle_paste_data(App *app, const char *mime, const char *data, size_t len)
+{
+    Ui *ui = app ? app->ui : NULL;
+    if (!ui || !ui->vim_paste_pending)
+        return 0;
+    int before = ui->vim_paste_before;
+    int visual = ui->vim_paste_visual;
+    ui->vim_paste_pending = 0;
+    ui->vim_paste_before = 0;
+    ui->vim_paste_visual = 0;
+    if (!mime || !data)
+        return 1;
+    if (strncasecmp(mime, "text/uri-list", 13) == 0)
+        return 0;
+    int linewise = len > 0 && data[len - 1] == '\n';
+    yank_store(app, data, len, linewise);
+    ui->clipboard_stale = 0;
+    do_vim_paste(app, before, visual);
+    app->dirty = 1;
+    return 1;
 }
 
 static void open_line(App *app, int below)
@@ -2359,17 +2448,8 @@ static void handle_visual_key(App *app, uint32_t keysym, const char *text, uint3
     }
     case XKB_KEY_p: {
         take_count(ui);
-        if (ui->yank) {
-            size_t s = 0, e = 0;
-            if (active_selection(app, &s, &e)) {
-                tb->anchor = s;
-                tb->cursor = e;
-                tb_delete(tb);
-                tb->anchor = tb->cursor;
-            }
-            exit_visual(app);
-            paste_register(app, 0);
-        }
+        if (ui->yank || ui->clipboard_stale)
+            request_vim_paste(app, 0, 1);
         return;
     }
     default:
@@ -2663,11 +2743,11 @@ static void handle_normal_key(App *app, uint32_t keysym, const char *text, uint3
         return;
     case XKB_KEY_p:
         take_count(ui);
-        paste_register(app, 0);
+        request_vim_paste(app, 0, 0);
         return;
     case XKB_KEY_P:
         take_count(ui);
-        paste_register(app, 1);
+        request_vim_paste(app, 1, 0);
         return;
     case XKB_KEY_u:
         take_count(ui);
@@ -2746,6 +2826,9 @@ void ui_handle_key(App *app, uint32_t keysym, const char *text, uint32_t mods, i
             return;
         case XKB_KEY_v:
         case XKB_KEY_V:
+            ui->vim_paste_pending = 0;
+            ui->vim_paste_before = 0;
+            ui->vim_paste_visual = 0;
             wl_window_paste(app->window);
             return;
         case XKB_KEY_a:

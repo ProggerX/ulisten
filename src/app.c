@@ -28,6 +28,24 @@ static char *xstrdup0(const char *s)
     return p;
 }
 
+/* Expand a leading "~" or "~/" using $HOME; other paths are copied as-is. */
+char *app_expand_path(const char *path)
+{
+    if (!path)
+        return NULL;
+    if (path[0] != '~' || (path[1] != '\0' && path[1] != '/'))
+        return xstrdup0(path);
+    const char *home = getenv("HOME");
+    if (!home || !home[0])
+        return xstrdup0(path);
+    if (path[1] == '\0')
+        return xstrdup0(home);
+    char *out = NULL;
+    if (asprintf(&out, "%s%s", home, path + 1) < 0)
+        out = NULL;
+    return out;
+}
+
 static char *read_file(const char *path, size_t *out_len)
 {
     FILE *fp = fopen(path, "rb");
@@ -344,7 +362,11 @@ static void load_theme(App *app, const char *theme_path)
         }
         path = alloc;
     }
+    char *expanded = NULL;
     if (path) {
+        expanded = app_expand_path(path);
+        if (expanded)
+            path = expanded;
         char *err = NULL;
         if (theme_load_yaml(&app->theme, path, &err) != 0) {
             fprintf(stderr, "ulisten: theme %s: %s\n", path,
@@ -352,6 +374,7 @@ static void load_theme(App *app, const char *theme_path)
             free(err);
         }
     }
+    free(expanded);
     free(alloc);
 }
 
@@ -770,6 +793,11 @@ static void cb_paste_data(void *ud, const char *mime, const char *data, size_t l
     app_paste_data(ud, mime, data, len);
 }
 
+static void cb_selection_changed(void *ud)
+{
+    ui_handle_selection_changed(ud);
+}
+
 static void cb_resize(void *ud, int width, int height)
 {
     (void)width;
@@ -926,6 +954,7 @@ int app_init(App *app, const char *theme_path)
         .on_pointer_leave = cb_pointer_leave,
         .on_drop_data = cb_drop_data,
         .on_paste_data = cb_paste_data,
+        .on_selection_changed = cb_selection_changed,
         .on_resize = cb_resize,
         .on_close = cb_close,
         .on_redraw = cb_redraw,
@@ -1064,22 +1093,30 @@ void app_load_text(App *app, const char *text, size_t len, const char *source_pa
 
 void app_new_file(App *app, const char *path)
 {
-    app_load_text(app, "", 0, path);
+    char *expanded = app_expand_path(path);
+    app_load_text(app, "", 0, expanded);
+    free(expanded);
 }
 
 int app_load_file(App *app, const char *path)
 {
     if (!path || !path[0])
         return -1;
+    char *expanded = app_expand_path(path);
+    if (!expanded)
+        return -1;
     errno = 0;
     size_t len = 0;
-    char *data = read_file(path, &len);
+    char *data = read_file(expanded, &len);
     if (!data) {
-        fprintf(stderr, "ulisten: cannot read %s: %s\n", path, strerror(errno));
+        fprintf(stderr, "ulisten: cannot read %s: %s\n", expanded,
+                strerror(errno));
+        free(expanded);
         return -1;
     }
-    app_load_text(app, data, len, path);
+    app_load_text(app, data, len, expanded);
     free(data);
+    free(expanded);
     return 0;
 }
 
@@ -1273,7 +1310,9 @@ int app_save_to(App *app, const char *path)
         path = app->source_path;
     if (!path || !path[0])
         path = "playlist.m3u";
-    char *target = xstrdup0(path);
+    char *target = app_expand_path(path);
+    if (!target)
+        return -1;
     FILE *fp = fopen(target, "wb");
     if (!fp) {
         fprintf(stderr, "ulisten: cannot save %s: %s\n", target, strerror(errno));
@@ -1478,6 +1517,8 @@ void app_drop_data(App *app, const char *mime, const char *data, size_t len)
 void app_paste_data(App *app, const char *mime, const char *data, size_t len)
 {
     if (!mime || !data)
+        return;
+    if (ui_handle_paste_data(app, mime, data, len))
         return;
     if (strncasecmp(mime, "text/uri-list", 13) == 0) {
         process_uri_list(app, data, len);

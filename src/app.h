@@ -67,6 +67,7 @@ int app_init(App *app, const char *theme_path);
 void app_free(App *app);
 int app_run(App *app);
 
+char *app_expand_path(const char *path);
 void app_load_text(App *app, const char *text, size_t len, const char *source_path);
 int app_load_file(App *app, const char *path);
 void app_new_file(App *app, const char *path);

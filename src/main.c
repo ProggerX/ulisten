@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -52,12 +53,19 @@ int main(int argc, char **argv)
     if (app_init(&app, theme) != 0)
         return 1;
     if (file) {
-        if (access(file, R_OK) != 0 && errno == ENOENT) {
-            app_new_file(&app, file);
-        } else if (app_load_file(&app, file) != 0) {
+        char *expanded = app_expand_path(file);
+        if (!expanded) {
             app_free(&app);
             return 1;
         }
+        if (access(expanded, R_OK) != 0 && errno == ENOENT) {
+            app_new_file(&app, expanded);
+        } else if (app_load_file(&app, expanded) != 0) {
+            free(expanded);
+            app_free(&app);
+            return 1;
+        }
+        free(expanded);
     }
     int rc = app_run(&app);
     app_free(&app);

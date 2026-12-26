@@ -114,6 +114,7 @@ struct WlWindow {
     char *dnd_mime;
 
     struct wl_data_source *data_source;
+    int selection_is_ours;
     char *selection_text;
     size_t selection_len;
     PasteState paste;
@@ -956,6 +957,8 @@ static void device_selection(void *data, struct wl_data_device *dd,
     if (!id) {
         if (w->selection_offer)
             offer_destroy(w, w->selection_offer);
+        if (!w->selection_is_ours && w->ready && w->cb.on_selection_changed)
+            w->cb.on_selection_changed(w->cb.userdata);
         return;
     }
     Offer *o = offer_find(w, id);
@@ -966,6 +969,8 @@ static void device_selection(void *data, struct wl_data_device *dd,
     if (w->selection_offer && w->selection_offer != o)
         offer_destroy(w, w->selection_offer);
     w->selection_offer = o;
+    if (!w->selection_is_ours && w->ready && w->cb.on_selection_changed)
+        w->cb.on_selection_changed(w->cb.userdata);
 }
 
 static const struct wl_data_device_listener data_device_listener = {
@@ -1009,6 +1014,7 @@ static void source_cancelled(void *data, struct wl_data_source *src)
     WlWindow *w = data;
     if (w->data_source == src) {
         w->data_source = NULL;
+        w->selection_is_ours = 0;
         free(w->selection_text);
         w->selection_text = NULL;
         w->selection_len = 0;
@@ -1382,6 +1388,7 @@ void wl_window_copy(WlWindow *w, const char *text, size_t len)
         wl_data_source_destroy(w->data_source);
         w->data_source = NULL;
     }
+    w->selection_is_ours = 0;
     free(w->selection_text);
     w->selection_text = malloc(len + 1);
     if (!w->selection_text)
@@ -1398,6 +1405,7 @@ void wl_window_copy(WlWindow *w, const char *text, size_t len)
     wl_data_source_offer(source, "text/plain;charset=utf-8");
     wl_data_source_offer(source, "text/plain");
     w->data_source = source;
+    w->selection_is_ours = 1;
     wl_data_device_set_selection(w->data_device, source, w->last_serial);
 }
 
@@ -1406,23 +1414,24 @@ static void cancel_paste(WlWindow *w)
     paste_state_cancel(&w->paste);
 }
 
-void wl_window_paste(WlWindow *w)
+int wl_window_paste(WlWindow *w)
 {
     if (!w)
-        return;
+        return 0;
     cancel_paste(w);
     if (!w->selection_offer)
-        return;
+        return 0;
     const char *mime = choose_paste_mime(w->selection_offer);
     if (!mime)
-        return;
+        return 0;
     int fds[2];
     if (pipe2(fds, O_CLOEXEC) < 0)
-        return;
+        return 0;
     fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL, 0) | O_NONBLOCK);
     wl_data_offer_receive(w->selection_offer->offer, mime, fds[1]);
     close(fds[1]);
     paste_state_begin(&w->paste, fds[0], mime);
+    return 1;
 }
 
 int wl_window_paste_fd(const WlWindow *w)

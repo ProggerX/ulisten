@@ -154,7 +154,9 @@ Global shortcuts: `f`/`b` seek ±1s in NORMAL (ncmpcpp binds; `5f`/`5b` =
 ±5s), `Ctrl+V` paste (works in every mode), `Ctrl+C`/`Ctrl+X` copy/cut
 selection, `Ctrl+A` select all, `Ctrl+Enter` play entry at cursor, `Ctrl+P`
 play/pause, `Ctrl+S` save, `Ctrl+Q` quit, `Alt+Left/Right` seek ±5s,
-`Alt+Up/Down` volume. Mouse: click `prev`/`play`/`next`, click/drag in text,
+`Alt+Up/Down` volume. The vim register is `unnamedplus`-style: `y`/`d`/`x`/
+`Ctrl+C`/`Ctrl+X` all update the Wayland clipboard, and `p`/`P` paste the
+current clipboard (including text copied from other apps) with vim placement. Mouse: click `prev`/`play`/`next`, click/drag in text,
 wheel scroll, right-click opens a flat context menu with `seek -5s`/`seek +5s`,
 `repeat`/`single` checkboxes, and `settings` (checkboxes for `lyrics`/`cover`/`visualizer`
 that edit the config file). `Esc`, a right-click, or a click outside closes the
