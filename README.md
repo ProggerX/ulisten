@@ -18,35 +18,20 @@ vim-style playlist text editor.
 
 ## Features
 
-- **Raw Wayland, zero toolkit** — no GTK/Qt/Electron; just `wl_shm`, Cairo,
-  Pango and software rendering.
-- **Flat, minimal UI** — plain rectangles and text, no rounded corners,
-  gradients, shadows or decorative chrome.
-- **Vim-style playlist editor** — modal NORMAL/INSERT/VISUAL/VLINE/COMMAND
-  modes, counts, undo/redo, yanks/deletes, `unnamedplus`-style shared clipboard,
-  ex commands, mouse selection and linewise visual editing.
-- **M3U is the source of truth** — track metadata, durations, per-stream
-  headers, drag-and-drop and clipboard paste of playlists, and tilde (`~`)
-  paths in `:w`/`:e`/CLI/theme arguments.
-- **Gapless libmpv playback** — local files and HTTP streams with prefetch,
-  repeat-playlist, single-track repeat, seek, volume and fast track switching.
-- **Lyrics and cover art** — synced LRC/OpenSubsonic/LRCLIB lyrics, plain
-  lyrics fallback with smooth scrolling, resizable lyrics/cover pane, embedded
-  cover art also exported for MPRIS.
-- **Optional cava visualizer** — half-transparent flat bars at the bottom of
-  the playlist pane when `cava` is available; zero dependency if it isn't.
-- **Streamer mode** — hides ugly URL query arguments behind a dim `...` while
-  keeping the real playlist data untouched.
-- **Base16 YAML themes** — built-in Gruvbox Material Dark, extra themes in
-  `themes/`, and automatic hot reload when the active theme file changes.
-- **Hot-reloading config** — edit `lyrics`, `cover`, `visualizer` and
-  `streamer_mode` from the file or the right-click settings menu.
-- **Right-click menu** — seek ±5s, repeat, single, and flat checkbox settings,
-  all without leaving the mouse.
-- **MPRIS & OpenSubsonic** — `playerctl`-controllable MPRIS interface plus
-  `playbackReport` scrobbling/now-playing for `/rest/stream` URLs.
-- **Lightweight** — near-idle when paused and around 1% of one core while
-  playing, with the optional visualizer adding only a little more.
+- Minimal, flat Wayland UI with software rendering — no toolkit in sight.
+- Vim-style playlist editing with VISUAL/VLINE, shared system clipboard, ex
+  commands and mouse selection.
+- M3U stays the source of truth: drop or paste playlists, edit metadata and
+  stream headers, and use `~` paths.
+- Gapless libmpv playback with MPRIS controls and OpenSubsonic playback
+  reporting.
+- Synced/plain lyrics and cover art in a resizable bottom pane.
+- Optional cava bar visualizer.
+- Streamer mode to hide sensitive URL arguments (tokens, query strings) from
+  view.
+- Base16 YAML themes and config files that hot-reload, plus a right-click menu
+  for playback and settings.
+- Fast startup — opens right away.
 
 ## Build
 
@@ -126,12 +111,13 @@ Environment variables `ULISTEN_LYRICS=0`, `ULISTEN_COVER=0`,
 `ULISTEN_VISUALIZER=0` and `ULISTEN_STREAMER_MODE=1` override the config
 file. If both lyrics and cover are disabled, the bottom pane is hidden entirely
 and the playlist uses the full window. Streamer mode (`streamer_mode = on`)
-only affects rendering: non-comment URLs are displayed up to `?` followed by a
-dim `...`, while the underlying M3U text (and saved file) keeps the full
-arguments. The same settings can be toggled live from the right-click menu
-(`settings` -> checkboxes for `lyrics`, `cover`, `visualizer` and `streamer
-mode`); toggling updates the config file in place. External edits to the config
-file are also picked up automatically while running.
+protects sensitive URL arguments (tokens, credentials, query strings) from
+shoulder-surfing and screenshots: non-comment URLs are displayed up to `?`
+followed by a dim `...`, while the underlying M3U text (and saved file) keeps
+the full arguments. The same settings can be toggled live from the right-click
+menu (`settings` -> checkboxes for `lyrics`, `cover`, `visualizer` and
+`streamer mode`); toggling updates the config file in place. External edits to
+the config file are also picked up automatically while running.
 
 Embedded cover art from local files or HTTP streams is decoded by mpv
 (`audio-display=embedded-first`), drawn in the pane, and also exported as a PNG
