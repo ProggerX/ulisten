@@ -31,6 +31,7 @@
             mpv
             libyaml
             dbus
+            curl
             glib
             harfbuzz
           ];

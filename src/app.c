@@ -11,6 +11,7 @@
 
 #include "mpris.h"
 #include "player.h"
+#include "scrobble.h"
 #include "ui.h"
 #include "wayland.h"
 
@@ -96,10 +97,60 @@ static void load_theme(App *app, const char *theme_path)
     free(alloc);
 }
 
+static void app_scrobble_stop(App *app)
+{
+    free(app->scrobble_submit_url);
+    app->scrobble_submit_url = NULL;
+    app->scrobble_submitted = 0;
+}
+
+static void app_scrobble_start(App *app)
+{
+    app_scrobble_stop(app);
+    if (!app->playlist || app->current_index < 0 ||
+        (size_t)app->current_index >= app->playlist->count)
+        return;
+    M3uEntry *e = &app->playlist->entries[app->current_index];
+    char *now_url = NULL, *submit_url = NULL;
+    if (!scrobble_build_urls(e->url, &now_url, &submit_url))
+        return;
+    if (now_url) {
+        scrobble_send(now_url);
+        free(now_url);
+    }
+    app->scrobble_submit_url = submit_url;
+}
+
+static void app_scrobble_tick(App *app)
+{
+    if (!app->scrobble_submit_url || app->scrobble_submitted)
+        return;
+    if (!app->player || player_state(app->player) != PLAYER_PLAYING)
+        return;
+    if (!app->playlist || app->current_index < 0 ||
+        (size_t)app->current_index >= app->playlist->count)
+        return;
+    M3uEntry *e = &app->playlist->entries[app->current_index];
+    double dur = e->duration > 0 ? e->duration : player_duration(app->player);
+    if (!(dur > 0))
+        dur = 240.0;
+    double threshold = dur * 0.5;
+    if (threshold > 240.0)
+        threshold = 240.0;
+    if (threshold < 1.0)
+        threshold = 1.0;
+    double pos = player_position(app->player);
+    if (pos >= threshold) {
+        app->scrobble_submitted = 1;
+        scrobble_send(app->scrobble_submit_url);
+    }
+}
+
 static void cb_player_change(void *ud)
 {
     App *a = ud;
     if (a->player && player_state(a->player) == PLAYER_STOPPED) {
+        app_scrobble_stop(a);
         if (a->current_url) {
             free(a->current_url);
             a->current_url = NULL;
@@ -143,6 +194,7 @@ static void cb_player_track(void *ud, int index, const char *url)
     a->current_index = found;
     free(a->current_url);
     a->current_url = xstrdup0(a->playlist->entries[found].url);
+    app_scrobble_start(a);
     a->dirty = 1;
 }
 
@@ -263,6 +315,7 @@ static void mpris_op_get_state(void *ud, MprisState *st)
 int app_init(App *app, const char *theme_path)
 {
     memset(app, 0, sizeof(*app));
+    scrobble_init();
     tb_init(&app->text);
     theme_default(&app->theme);
     load_theme(app, theme_path);
@@ -350,6 +403,7 @@ void app_free(App *app)
     app->current_url = NULL;
     free(app->source_path);
     app->source_path = NULL;
+    app_scrobble_stop(app);
     tb_free(&app->text);
     theme_free(&app->theme);
 }
@@ -534,6 +588,7 @@ void app_stop(App *app)
 {
     if (app->player)
         player_stop(app->player);
+    app_scrobble_stop(app);
     free(app->current_url);
     app->current_url = NULL;
     app->current_index = -1;
@@ -818,6 +873,7 @@ int app_run(App *app)
 {
     while (app->running) {
         app_sync_player_if_due(app);
+        app_scrobble_tick(app);
         ui_tick(app);
         mpris_update(app->mpris);
         if (app->dirty) {

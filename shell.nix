@@ -14,5 +14,6 @@ pkgs.mkShell {
     mpv
     libyaml
     dbus
+    curl
   ];
 }

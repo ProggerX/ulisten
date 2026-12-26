@@ -2,12 +2,12 @@ CC ?= cc
 PKG_CONFIG ?= pkg-config
 WAYLAND_SCANNER ?= wayland-scanner
 
-PKGS = wayland-client xkbcommon cairo pangocairo mpv yaml-0.1 dbus-1
+PKGS = wayland-client xkbcommon cairo pangocairo mpv yaml-0.1 dbus-1 libcurl
 
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -D_GNU_SOURCE -Isrc -Ibuild/gen
+CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -D_GNU_SOURCE -pthread -Isrc -Ibuild/gen
 CFLAGS += $(shell $(PKG_CONFIG) --cflags $(PKGS))
-LDLIBS += $(shell $(PKG_CONFIG) --libs $(PKGS)) -lm
+LDLIBS += $(shell $(PKG_CONFIG) --libs $(PKGS)) -lm -pthread
 
 BUILD := build
 OBJ := $(BUILD)/obj
@@ -19,7 +19,7 @@ XDG_SHELL_H := $(GEN)/xdg-shell-client-protocol.h
 XDG_SHELL_C := $(GEN)/xdg-shell-protocol.c
 
 APP_SRCS := src/main.c src/app.c src/m3u.c src/theme.c src/textbuf.c \
-            src/player.c src/mpris.c src/wayland.c src/ui.c
+            src/player.c src/mpris.c src/scrobble.c src/wayland.c src/ui.c
 APP_OBJS := $(patsubst src/%.c,$(OBJ)/%.o,$(APP_SRCS))
 OBJS := $(APP_OBJS) $(OBJ)/xdg-shell-protocol.o
 
@@ -58,7 +58,8 @@ $(OBJ)/xdg-shell-protocol.o: $(XDG_SHELL_C)
 $(OBJ) $(GEN):
 	@mkdir -p $@
 
-TESTS := $(BUILD)/test_m3u $(BUILD)/test_textbuf $(BUILD)/test_theme
+TESTS := $(BUILD)/test_m3u $(BUILD)/test_textbuf $(BUILD)/test_theme \
+         $(BUILD)/test_scrobble
 
 $(BUILD)/test_m3u: tests/test_m3u.c src/m3u.c src/m3u.h | $(BUILD)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_m3u.c src/m3u.c $(LDLIBS)
@@ -68,6 +69,9 @@ $(BUILD)/test_textbuf: tests/test_textbuf.c src/textbuf.c src/textbuf.h | $(BUIL
 
 $(BUILD)/test_theme: tests/test_theme.c src/theme.c src/theme.h | $(BUILD)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_theme.c src/theme.c $(LDLIBS)
+
+$(BUILD)/test_scrobble: tests/test_scrobble.c src/scrobble.c src/scrobble.h | $(BUILD)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_scrobble.c src/scrobble.c $(LDLIBS)
 
 test: $(TESTS)
 	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done

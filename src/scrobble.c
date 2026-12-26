@@ -1,0 +1,217 @@
+#include "scrobble.h"
+
+#include <curl/curl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+static char *xstrdup0(const char *s)
+{
+    char *p = strdup(s ? s : "");
+    if (!p)
+        abort();
+    return p;
+}
+
+static char *xstrndup0(const char *s, size_t n)
+{
+    char *p = malloc(n + 1);
+    if (!p)
+        abort();
+    memcpy(p, s, n);
+    p[n] = '\0';
+    return p;
+}
+
+static int key_should_drop(const char *key, size_t len)
+{
+    static const char *const drop[] = {
+        "id", "format", "maxBitRate", "timeOffset", "estimateContentLength",
+        "submission", "time",
+    };
+    for (size_t i = 0; i < sizeof(drop) / sizeof(drop[0]); i++) {
+        if (strlen(drop[i]) == len && strncasecmp(key, drop[i], len) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void append_bytes(char **buf, size_t *len, size_t *cap,
+                         const char *data, size_t n)
+{
+    if (*len + n + 1 > *cap) {
+        size_t ncap = *cap ? *cap : 64;
+        while (ncap < *len + n + 1)
+            ncap *= 2;
+        char *p = realloc(*buf, ncap);
+        if (!p)
+            abort();
+        *buf = p;
+        *cap = ncap;
+    }
+    memcpy(*buf + *len, data, n);
+    *len += n;
+    (*buf)[*len] = '\0';
+}
+
+int scrobble_build_urls(const char *stream_url, char **now_playing_url,
+                        char **submit_url)
+{
+    if (now_playing_url)
+        *now_playing_url = NULL;
+    if (submit_url)
+        *submit_url = NULL;
+    if (!stream_url || !now_playing_url || !submit_url)
+        return 0;
+
+    const char *query = strchr(stream_url, '?');
+    const char *frag = strchr(stream_url, '#');
+    if (frag && query && frag < query)
+        query = NULL;
+    const char *url_end = frag ? frag : stream_url + strlen(stream_url);
+    if (!query)
+        return 0;
+
+    const char *scheme = strstr(stream_url, "://");
+    const char *host_start = scheme ? scheme + 3 : stream_url;
+    size_t base_end_len = (size_t)((query < url_end ? query : url_end) - stream_url);
+    if (base_end_len <= (size_t)(host_start - stream_url))
+        return 0;
+    const char *path = memchr(host_start, '/', base_end_len - (size_t)(host_start - stream_url));
+    if (!path)
+        return 0;
+
+    size_t path_len = (size_t)((query < url_end ? query : url_end) - path);
+    char *path_buf = xstrndup0(path, path_len);
+    char *match = strstr(path_buf, "/rest/stream");
+    if (!match) {
+        free(path_buf);
+        return 0;
+    }
+    size_t after_len = strlen(match + strlen("/rest/stream"));
+    if (after_len > 0 && match[strlen("/rest/stream")] != '/') {
+        free(path_buf);
+        return 0;
+    }
+
+    const char *id_val = NULL;
+    size_t id_len = 0;
+    char *keep = NULL;
+    size_t keep_len = 0, keep_cap = 0;
+    const char *p = query + 1;
+    while (p < url_end) {
+        const char *amp = memchr(p, '&', (size_t)(url_end - p));
+        const char *tok_end = amp ? amp : url_end;
+        if (tok_end > p) {
+            const char *eq = memchr(p, '=', (size_t)(tok_end - p));
+            size_t klen = eq ? (size_t)(eq - p) : (size_t)(tok_end - p);
+            if (klen == 2 && strncasecmp(p, "id", 2) == 0 && eq) {
+                id_val = eq + 1;
+                id_len = (size_t)(tok_end - id_val);
+            } else if (!key_should_drop(p, klen)) {
+                if (keep_len > 0)
+                    append_bytes(&keep, &keep_len, &keep_cap, "&", 1);
+                append_bytes(&keep, &keep_len, &keep_cap, p, (size_t)(tok_end - p));
+            }
+        }
+        if (!amp)
+            break;
+        p = amp + 1;
+    }
+    if (!id_val || id_len == 0) {
+        free(path_buf);
+        free(keep);
+        return 0;
+    }
+
+    size_t prefix_len = (size_t)(match - path_buf);
+    size_t base_prefix_len = (size_t)(path - stream_url) + prefix_len;
+    const char static_suffix[] = "/rest/scrobble";
+    char *base = malloc(base_prefix_len + sizeof(static_suffix));
+    if (!base)
+        abort();
+    memcpy(base, stream_url, base_prefix_len);
+    memcpy(base + base_prefix_len, static_suffix, sizeof(static_suffix));
+
+    char *urls[2] = { NULL, NULL };
+    const char *flags[2] = { "false", "true" };
+    for (int i = 0; i < 2; i++) {
+        char *out = NULL;
+        size_t out_len = 0, out_cap = 0;
+        append_bytes(&out, &out_len, &out_cap, base, strlen(base));
+        append_bytes(&out, &out_len, &out_cap, "?", 1);
+        if (keep_len > 0) {
+            append_bytes(&out, &out_len, &out_cap, keep, keep_len);
+            append_bytes(&out, &out_len, &out_cap, "&", 1);
+        }
+        append_bytes(&out, &out_len, &out_cap, "id=", 3);
+        append_bytes(&out, &out_len, &out_cap, id_val, id_len);
+        append_bytes(&out, &out_len, &out_cap, "&submission=", 12);
+        append_bytes(&out, &out_len, &out_cap, flags[i], strlen(flags[i]));
+        urls[i] = out;
+    }
+
+    *now_playing_url = urls[0];
+    *submit_url = urls[1];
+    free(base);
+    free(path_buf);
+    free(keep);
+    return 1;
+}
+
+void scrobble_init(void)
+{
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+}
+
+static size_t discard_response(char *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    (void)ptr;
+    (void)userdata;
+    return size * nmemb;
+}
+
+static void *scrobble_worker(void *arg)
+{
+    char *url = arg;
+    CURL *curl = curl_easy_init();
+    if (curl) {
+        curl_easy_setopt(curl, CURLOPT_URL, url);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, discard_response);
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "ulisten/0.1.0");
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+        CURLcode rc = curl_easy_perform(curl);
+        if (rc != CURLE_OK) {
+            fprintf(stderr, "ulisten: scrobble request failed: %s\n",
+                    curl_easy_strerror(rc));
+        } else {
+            long status = 0;
+            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+            if (status < 200 || status >= 300)
+                fprintf(stderr, "ulisten: scrobble request returned HTTP %ld\n",
+                        status);
+        }
+        curl_easy_cleanup(curl);
+    }
+    free(url);
+    return NULL;
+}
+
+void scrobble_send(const char *url)
+{
+    if (!url || !url[0])
+        return;
+    char *copy = xstrdup0(url);
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, scrobble_worker, copy) == 0) {
+        pthread_detach(thread);
+    } else {
+        fprintf(stderr, "ulisten: failed to start scrobble thread\n");
+        free(copy);
+    }
+}

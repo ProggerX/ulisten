@@ -1,5 +1,11 @@
 # ulisten
 
+> [!WARNING]
+> **Vibecoded slop.** This project was generated almost entirely by an AI coding
+> agent with minimal human review. Expect sloppy code, missing edge cases, bugs,
+> security issues, and questionable design decisions. Read, audit, and test
+> everything before trusting it.
+
 Minimal music player for M3U playlists: C, raw Wayland with software rendering
 (wl_shm + Cairo/Pango), libmpv audio, MPRIS control, base16 YAML themes, and a
 vim-style playlist text editor.
@@ -44,6 +50,16 @@ Playback is gapless: mpv owns the full playlist with `gapless-audio=yes` and
 Subsonic/Navidrome `format=raw` URLs) prefetch the next entry while the current
 one is playing and transition without an app-level gap. Manual track changes
 (`<`/`>`, `:next`, etc.) still depend on stream response time.
+
+### OpenSubsonic scrobbling
+
+When a played URL path contains `/rest/stream`, ulisten derives the matching
+`/rest/scrobble` endpoint on the same host/base path, keeps the OpenSubsonic
+auth/query parameters (`u`, `t`, `s`, `v`, `c`, `f`, …), reuses the stream `id`,
+and drops stream-only parameters (`format`, `maxBitRate`, `timeOffset`, …).
+It sends `submission=false` (now playing) when a track starts, then
+`submission=true` after listening to half of the track (capped at 4 minutes).
+Requests are sent asynchronously with libcurl.
 
 ### Editor modes
 

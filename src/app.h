@@ -31,6 +31,8 @@ typedef struct App {
     int modified;
     int player_tracks_dirty;
     int64_t tracks_dirty_at_ms;
+    char *scrobble_submit_url;
+    int scrobble_submitted;
 } App;
 
 int app_init(App *app, const char *theme_path);

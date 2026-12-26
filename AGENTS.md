@@ -1,5 +1,9 @@
 # AGENTS.md
 
+> **Vibecoded slop warning:** this repository is AI-generated/vibecoded with
+> minimal human review. Expect sloppy code and verify assumptions instead of
+> blindly trusting it.
+
 `ulisten` is a minimal C M3U music player: raw Wayland + software rendering
 (wl_shm + Cairo/Pango), libmpv audio, MPRIS over libdbus, base16 YAML themes,
 and a vim-modal playlist text editor. See `README.md` for user-facing controls.
@@ -59,6 +63,12 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   across edits by keeping the current mpv entry untouched and rebuilding the
   rest around it. Do not reintroduce manual EOF reloading. `ULISTEN_AO`
   overrides mpv `ao` (e.g. `null` for headless/no sound).
+- `src/scrobble.c`: OpenSubsonic scrobbling. Detects `/rest/stream` URLs,
+  rewrites the path to `/rest/scrobble` preserving auth/query params and `id`
+  (dropping stream-only params like `format`/`maxBitRate`), sends
+  `submission=false` on track start and `submission=true` after half the M3U
+  duration (capped at 240s) via detached libcurl threads. Never log URLs/tokens.
+  URL construction is covered by `tests/test_scrobble.c`.
 - `src/mpris.c`: libdbus MPRIS root + Player interfaces, Properties
   Get/GetAll/Set, Introspect, PropertiesChanged/Seeked; state comes from the
   app callback. Missing session bus or taken bus name disables MPRIS without
@@ -72,6 +82,7 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   key and `#rrggbb` values). Roles: base00 bg,
   base01 top bar/playing line, base02 selection/dividers, base03 comments/
   mode, base05 text, base08 errors, base0B playing bar, base0D buttons/cursor.
+- `libcurl` is required for OpenSubsonic scrobbling (see `shell.nix`/`flake.nix`).
 
 ## Repository constraints
 
