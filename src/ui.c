@@ -114,6 +114,7 @@ struct Ui {
     int vim_paste_visual;
 
     UiMode mode;
+    int visual_linewise;
     char pending_op; /* 'g', 'd', 'y' */
     int count;
     char cmd[256];
@@ -394,7 +395,11 @@ static int copy_or_cut_selection(App *app, int cut)
     if (!active_selection(app, &s, &e))
         return 0;
     const char *base = tb->data ? tb->data : "";
-    int linewise = e > s && base[e - 1] == '\n' &&
+    int linewise;
+    if (ui->mode == MODE_VISUAL)
+        linewise = ui->visual_linewise;
+    else
+        linewise = e > s && base[e - 1] == '\n' &&
                    s == tb_line_start(tb, s);
     set_yank(app, base + s, e - s, linewise);
     if (cut) {
@@ -403,6 +408,7 @@ static int copy_or_cut_selection(App *app, int cut)
         tb_delete(tb);
         if (ui->mode == MODE_VISUAL) {
             ui->mode = MODE_NORMAL;
+            ui->visual_linewise = 0;
             tb->anchor = tb->cursor;
             ui->pending_op = 0;
             ui->count = 0;
@@ -953,6 +959,7 @@ void ui_reset_view(App *app)
     ui->dragging = 0;
     ui->pointer_down = 0;
     ui->resizing_pane = 0;
+    ui->visual_linewise = 0;
     menu_close(ui);
     clear_message(app);
     app->dirty = 1;
@@ -1642,6 +1649,7 @@ static void exit_visual(App *app)
 {
     Ui *ui = app->ui;
     ui->mode = MODE_NORMAL;
+    ui->visual_linewise = 0;
     ui->pending_op = 0;
     ui->count = 0;
     app->text.anchor = app->text.cursor;
@@ -1655,14 +1663,28 @@ static void do_vim_paste(App *app, int before, int replace_visual)
         return;
     if (replace_visual) {
         size_t s = 0, e = 0;
-        if (active_selection(app, &s, &e)) {
-            TextBuffer *tb = &app->text;
+        int had = active_selection(app, &s, &e);
+        int was_linewise = ui->visual_linewise;
+        TextBuffer *tb = &app->text;
+        if (had) {
             tb->anchor = s;
             tb->cursor = e;
             tb_delete(tb);
             tb->anchor = tb->cursor;
         }
         exit_visual(app);
+        if (had && was_linewise && ui->yank_linewise) {
+            if (s > tb->len)
+                s = tb->len;
+            tb->cursor = s;
+            tb->anchor = s;
+            tb_insert(tb, ui->yank, ui->yank_len);
+            tb->anchor = tb->cursor;
+            app_text_changed(app);
+            ui->ensure_cursor = 1;
+            app->dirty = 1;
+            return;
+        }
     }
     paste_register(app, before);
 }
@@ -2403,7 +2425,7 @@ static void handle_visual_key(App *app, uint32_t keysym, const char *text, uint3
         size_t s = 0, e = 0;
         if (active_selection(app, &s, &e)) {
             const char *base = tb->data ? tb->data : "";
-            set_yank(app, base + s, e - s, 0);
+            set_yank(app, base + s, e - s, ui->visual_linewise);
             tb->cursor = s;
         }
         exit_visual(app);
@@ -2417,7 +2439,7 @@ static void handle_visual_key(App *app, uint32_t keysym, const char *text, uint3
         int had = active_selection(app, &s, &e);
         if (had) {
             const char *base = tb->data ? tb->data : "";
-            set_yank(app, base + s, e - s, 0);
+            set_yank(app, base + s, e - s, ui->visual_linewise);
             tb->anchor = s;
             tb->cursor = e;
             tb_delete(tb);
@@ -2434,7 +2456,7 @@ static void handle_visual_key(App *app, uint32_t keysym, const char *text, uint3
         int had = active_selection(app, &s, &e);
         if (had) {
             const char *base = tb->data ? tb->data : "";
-            set_yank(app, base + s, e - s, 0);
+            set_yank(app, base + s, e - s, ui->visual_linewise);
             tb->anchor = s;
             tb->cursor = e;
             tb_delete(tb);
@@ -2670,6 +2692,7 @@ static void handle_normal_key(App *app, uint32_t keysym, const char *text, uint3
     case XKB_KEY_V: {
         take_count(ui);
         ui->mode = MODE_VISUAL;
+        ui->visual_linewise = keysym == XKB_KEY_V;
         if (keysym == XKB_KEY_V) {
             size_t ls = tb_line_start(tb, tb->cursor);
             size_t le = tb_line_end(tb, ls);

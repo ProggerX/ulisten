@@ -137,7 +137,8 @@ editor uses vim modal editing and starts in NORMAL mode:
   as colored `REPEAT` / `SINGLE` flags in the top-right header; MPRIS
   `LoopStatus` (`None`/`Playlist`/`Track`) is kept in sync.
 - **INSERT**: type text; `Esc` returns to NORMAL.
-- **VISUAL**: move to extend selection; `y` yank, `d`/`x` delete, `c` change,
+- **VISUAL**: move to extend selection; `V` is linewise visual (keeps the
+  trailing newline and pastes linewise), `y` yank, `d`/`x` delete, `c` change,
   `p` replace, `Esc`/`v` exit.
 - **COMMAND** (`:`): `:w`, `:w FILE`, `:q`, `:q!`, `:wq`, `:x`,
   `:e FILE`, `:e! FILE`, `:N` (goto line), `:$`. `:q` refuses when there are
