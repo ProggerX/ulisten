@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -65,6 +66,8 @@ struct WlWindow {
     struct wl_data_device_manager *ddm;
     struct xdg_wm_base *wm_base;
     struct xdg_toplevel_icon_manager_v1 *toplevel_icon_manager;
+    struct xdg_toplevel_icon_v1 *toplevel_icon;
+    struct wl_buffer *toplevel_icon_buffer;
     struct wl_surface *surface;
     struct xdg_surface *xdg_surface;
     struct xdg_toplevel *xdg_toplevel;
@@ -504,6 +507,99 @@ static const struct xdg_toplevel_icon_manager_v1_listener
         .icon_size = toplevel_icon_size,
         .done = toplevel_icon_done,
     };
+
+static char *find_icon_path(void)
+{
+    const char *env = getenv("ULISTEN_ICON");
+    if (env && env[0] && access(env, R_OK) == 0)
+        return xstrdup0(env);
+
+    char exe[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        char *slash = strrchr(exe, '/');
+        if (slash) {
+            *slash = '\0';
+            char path[PATH_MAX + 128];
+            snprintf(path, sizeof(path),
+                     "%s/../share/icons/hicolor/256x256/apps/ulisten.png", exe);
+            if (access(path, R_OK) == 0)
+                return xstrdup0(path);
+            snprintf(path, sizeof(path),
+                     "%s/../share/icons/hicolor/320x320/apps/ulisten.png", exe);
+            if (access(path, R_OK) == 0)
+                return xstrdup0(path);
+            snprintf(path, sizeof(path), "%s/../assets/ulisten.png", exe);
+            if (access(path, R_OK) == 0)
+                return xstrdup0(path);
+        }
+    }
+    if (access("assets/ulisten.png", R_OK) == 0)
+        return xstrdup0("assets/ulisten.png");
+    return NULL;
+}
+
+static struct wl_buffer *create_icon_buffer(WlWindow *w, const char *path)
+{
+    cairo_surface_t *loaded = cairo_image_surface_create_from_png(path);
+    if (cairo_surface_status(loaded) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(loaded);
+        return NULL;
+    }
+    int width = cairo_image_surface_get_width(loaded);
+    int height = cairo_image_surface_get_height(loaded);
+    if (width <= 0 || width != height) {
+        cairo_surface_destroy(loaded);
+        return NULL;
+    }
+    cairo_surface_t *surf =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        cairo_surface_destroy(loaded);
+        return NULL;
+    }
+    cairo_t *cr = cairo_create(surf);
+    cairo_set_source_surface(cr, loaded, 0, 0);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_destroy(loaded);
+    cairo_surface_flush(surf);
+
+    int src_stride = cairo_image_surface_get_stride(surf);
+    const unsigned char *src = cairo_image_surface_get_data(surf);
+    size_t size = (size_t)width * (size_t)height * 4;
+    int fd = memfd_create("ulisten-icon", MFD_CLOEXEC);
+    if (fd < 0) {
+        cairo_surface_destroy(surf);
+        return NULL;
+    }
+    if (ftruncate(fd, (off_t)size) < 0) {
+        close(fd);
+        cairo_surface_destroy(surf);
+        return NULL;
+    }
+    void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (data == MAP_FAILED) {
+        close(fd);
+        cairo_surface_destroy(surf);
+        return NULL;
+    }
+    unsigned char *dst = data;
+    for (int y = 0; y < height; y++)
+        memcpy(dst + (size_t)y * width * 4, src + (size_t)y * src_stride,
+               (size_t)width * 4);
+    munmap(data, size);
+    cairo_surface_destroy(surf);
+
+    struct wl_shm_pool *pool = wl_shm_create_pool(w->shm, fd, (int32_t)size);
+    struct wl_buffer *buffer = wl_shm_pool_create_buffer(
+        pool, 0, width, height, width * 4, WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool);
+    close(fd);
+    return buffer;
+}
 
 /* --- seat / input --- */
 
@@ -1028,9 +1124,18 @@ WlWindow *wl_window_new(const WlCallbacks *callbacks)
         struct xdg_toplevel_icon_v1 *icon =
             xdg_toplevel_icon_manager_v1_create_icon(w->toplevel_icon_manager);
         xdg_toplevel_icon_v1_set_name(icon, "ulisten");
+        char *icon_path = find_icon_path();
+        if (icon_path) {
+            struct wl_buffer *buf = create_icon_buffer(w, icon_path);
+            if (buf) {
+                xdg_toplevel_icon_v1_add_buffer(icon, buf, 1);
+                w->toplevel_icon_buffer = buf;
+            }
+            free(icon_path);
+        }
         xdg_toplevel_icon_manager_v1_set_icon(w->toplevel_icon_manager,
                                               w->xdg_toplevel, icon);
-        xdg_toplevel_icon_v1_destroy(icon);
+        w->toplevel_icon = icon;
     }
     wl_surface_commit(w->surface);
 
@@ -1068,6 +1173,10 @@ void wl_window_free(WlWindow *w)
         wl_data_device_destroy(w->data_device);
     if (w->xdg_toplevel)
         xdg_toplevel_destroy(w->xdg_toplevel);
+    if (w->toplevel_icon)
+        xdg_toplevel_icon_v1_destroy(w->toplevel_icon);
+    if (w->toplevel_icon_buffer)
+        wl_buffer_destroy(w->toplevel_icon_buffer);
     if (w->xdg_surface)
         xdg_surface_destroy(w->xdg_surface);
     if (w->surface)

@@ -1,5 +1,7 @@
 # ulisten
 
+<img src="assets/ulisten.png" alt="ulisten icon" width="160" />
+
 > [!WARNING]
 > **Vibecoded slop.** This project was generated almost entirely by an AI coding
 > agent with minimal human review. Expect sloppy code, missing edge cases, bugs,
@@ -32,12 +34,12 @@ Elsewhere install the pkg-config deps: `wayland-client`, `xkbcommon`,
 `cairo`, `pangocairo`, `mpv`, `yaml-0.1`, `dbus-1`, `libcurl`, plus
 `wayland-scanner` and `wayland-protocols`, then run `make`.
 `make install PREFIX=~/.local` installs the binary, example themes, the
-`ulisten.desktop` entry (`packaging/ulisten.desktop`), and the app icon from
-`assets/ulisten.png` when present (into hicolor `256x256/apps`).
+`ulisten.desktop` entry (`packaging/ulisten.desktop`), and the app icon
+`assets/ulisten.png` (into hicolor `256x256/apps`).
 
 The desktop entry sets `Icon=ulisten` and `StartupWMClass=ulisten`; on Wayland
-the client also advertises the `ulisten` icon name via `xdg-toplevel-icon-v1`
-when the compositor supports it.
+the client advertises the `ulisten` icon via `xdg-toplevel-icon-v1` (icon name
+and pixel buffer) when the compositor supports it.
 
 ## Usage
 

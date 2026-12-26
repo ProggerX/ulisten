@@ -28,8 +28,9 @@ NixOS has no global `pkg-config` or dev headers. The flake-parts flake
   (without them, changing a header can leave stale objects and cause stack
   corruption).
 - `packaging/ulisten.desktop` is installed to `share/applications`; the app
-  icon is expected at `assets/ulisten.png` (installed to hicolor
-  `256x256/apps/ulisten.png` when present) and referenced as `Icon=ulisten`.
+  icon is `assets/ulisten.png` (320x320 PNG, installed to hicolor
+  `256x256/apps/ulisten.png`) and referenced as `Icon=ulisten`. Wayland sets
+  both the icon name and a pixel buffer via `xdg-toplevel-icon-v1`.
 
 Headless runtime checks need a Wayland compositor and session bus. Set
 `ULISTEN_AO=null` to avoid audio output. MPRIS bus name is
