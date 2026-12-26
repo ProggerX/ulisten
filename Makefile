@@ -17,13 +17,17 @@ WAYLAND_PROTOCOLS_DIR := $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-pro
 XDG_SHELL_XML := $(WAYLAND_PROTOCOLS_DIR)/stable/xdg-shell/xdg-shell.xml
 XDG_SHELL_H := $(GEN)/xdg-shell-client-protocol.h
 XDG_SHELL_C := $(GEN)/xdg-shell-protocol.c
+TOPLEVEL_ICON_XML := $(WAYLAND_PROTOCOLS_DIR)/staging/xdg-toplevel-icon/xdg-toplevel-icon-v1.xml
+TOPLEVEL_ICON_H := $(GEN)/xdg-toplevel-icon-v1-client-protocol.h
+TOPLEVEL_ICON_C := $(GEN)/xdg-toplevel-icon-v1-protocol.c
 
 APP_SRCS := src/main.c src/app.c src/m3u.c src/theme.c src/textbuf.c \
             src/player.c src/mpris.c src/scrobble.c src/wayland.c src/ui.c
 APP_OBJS := $(patsubst src/%.c,$(OBJ)/%.o,$(APP_SRCS))
-OBJS := $(APP_OBJS) $(OBJ)/xdg-shell-protocol.o
+OBJS := $(APP_OBJS) $(OBJ)/xdg-shell-protocol.o $(OBJ)/xdg-toplevel-icon-v1-protocol.o
 
 BIN := $(BUILD)/ulisten
+ICON ?= assets/ulisten.png
 
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
@@ -37,12 +41,16 @@ install: $(BIN)
 	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/ulisten
 	install -d $(DESTDIR)$(DATADIR)/ulisten/themes
 	install -m644 themes/*.yaml $(DESTDIR)$(DATADIR)/ulisten/themes/
+	install -Dm644 packaging/ulisten.desktop $(DESTDIR)$(DATADIR)/applications/ulisten.desktop
+	@if [ -f "$(ICON)" ]; then \
+		install -Dm644 "$(ICON)" "$(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/ulisten.png"; \
+	fi
 
 $(BIN): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 
-$(OBJ)/%.o: src/%.c $(XDG_SHELL_H) | $(OBJ)
+$(OBJ)/%.o: src/%.c $(XDG_SHELL_H) $(TOPLEVEL_ICON_H) | $(OBJ)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(GEN)/xdg-shell-client-protocol.h: $(XDG_SHELL_XML) | $(GEN)
@@ -51,7 +59,17 @@ $(GEN)/xdg-shell-client-protocol.h: $(XDG_SHELL_XML) | $(GEN)
 $(XDG_SHELL_C): $(XDG_SHELL_XML) | $(GEN)
 	$(WAYLAND_SCANNER) private-code $< $@
 
+$(TOPLEVEL_ICON_H): $(TOPLEVEL_ICON_XML) | $(GEN)
+	$(WAYLAND_SCANNER) client-header $< $@
+
+$(TOPLEVEL_ICON_C): $(TOPLEVEL_ICON_XML) | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+
 $(OBJ)/xdg-shell-protocol.o: $(XDG_SHELL_C)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(OBJ)/xdg-toplevel-icon-v1-protocol.o: $(TOPLEVEL_ICON_C)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
 

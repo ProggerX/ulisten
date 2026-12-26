@@ -22,10 +22,14 @@ NixOS has no global `pkg-config` or dev headers. The flake-parts flake
   `shell.nix`); `make clean && make -j4` after struct/header changes.
 - `make test` runs assertion tests for `m3u`, `textbuf`, and `theme` (no test
   framework).
-- The Makefile generates xdg-shell protocol code into `build/gen` via
-  `wayland-scanner` and `wayland-protocols`; never hand-edit generated files.
-  It uses `-MMD -MP` dependency files — keep them working (without them,
-  changing a header can leave stale objects and cause stack corruption).
+- The Makefile generates xdg-shell and xdg-toplevel-icon protocol code into
+  `build/gen` via `wayland-scanner` and `wayland-protocols`; never hand-edit
+  generated files. It uses `-MMD -MP` dependency files — keep them working
+  (without them, changing a header can leave stale objects and cause stack
+  corruption).
+- `packaging/ulisten.desktop` is installed to `share/applications`; the app
+  icon is expected at `assets/ulisten.png` (installed to hicolor
+  `256x256/apps/ulisten.png` when present) and referenced as `Icon=ulisten`.
 
 Headless runtime checks need a Wayland compositor and session bus. Set
 `ULISTEN_AO=null` to avoid audio output. MPRIS bus name is
@@ -45,8 +49,9 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   undo grouping via `textbuf`), all key/pointer handling. UI constraint: no
   rounded corners, gradients, shadows, or decorative spacing — flat rectangles
   and text only.
-- `src/wayland.c`: raw Wayland client (xdg-shell, reuse/release-synced wl_shm
-  buffers, xkbcommon input + key repeat, wl_data_device selection/DnD). Keep
+- `src/wayland.c`: raw Wayland client (xdg-shell, xdg-toplevel-icon-v1 icon
+  name `ulisten`, reuse/release-synced wl_shm buffers, xkbcommon input + key
+  repeat, wl_data_device selection/DnD). Keep
   clipboard/DnD accepting `text/uri-list`, `text/plain*`, and
   `audio/x-mpegurl` / `application/vnd.apple.mpegurl` (`wl-copy` infers
   `audio/x-mpegurl` for `#EXTM3U` content). Paste reads its pipe fd

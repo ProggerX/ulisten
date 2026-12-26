@@ -15,6 +15,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "xdg-shell-client-protocol.h"
+#include "xdg-toplevel-icon-v1-client-protocol.h"
 
 #define MAX_PASTE_SIZE (16u * 1024u * 1024u)
 #define MAX_DROP_SIZE (16u * 1024u * 1024u)
@@ -63,6 +64,7 @@ struct WlWindow {
     int has_seat_name;
     struct wl_data_device_manager *ddm;
     struct xdg_wm_base *wm_base;
+    struct xdg_toplevel_icon_manager_v1 *toplevel_icon_manager;
     struct wl_surface *surface;
     struct xdg_surface *xdg_surface;
     struct xdg_toplevel *xdg_toplevel;
@@ -480,6 +482,28 @@ static const struct xdg_toplevel_listener toplevel_listener = {
     .configure = toplevel_configure,
     .close = toplevel_close,
 };
+
+static void toplevel_icon_size(void *data,
+                               struct xdg_toplevel_icon_manager_v1 *manager,
+                               int32_t size)
+{
+    (void)data;
+    (void)manager;
+    (void)size;
+}
+
+static void toplevel_icon_done(void *data,
+                               struct xdg_toplevel_icon_manager_v1 *manager)
+{
+    (void)data;
+    (void)manager;
+}
+
+static const struct xdg_toplevel_icon_manager_v1_listener
+    toplevel_icon_manager_listener = {
+        .icon_size = toplevel_icon_size,
+        .done = toplevel_icon_done,
+    };
 
 /* --- seat / input --- */
 
@@ -920,6 +944,11 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
         uint32_t v = version < 2 ? version : 2;
         w->wm_base = wl_registry_bind(registry, name, &xdg_wm_base_interface, v);
         xdg_wm_base_add_listener(w->wm_base, &wm_base_listener, w);
+    } else if (strcmp(iface, xdg_toplevel_icon_manager_v1_interface.name) == 0) {
+        w->toplevel_icon_manager = wl_registry_bind(
+            registry, name, &xdg_toplevel_icon_manager_v1_interface, 1);
+        xdg_toplevel_icon_manager_v1_add_listener(
+            w->toplevel_icon_manager, &toplevel_icon_manager_listener, w);
     }
 }
 
@@ -995,6 +1024,14 @@ WlWindow *wl_window_new(const WlCallbacks *callbacks)
     xdg_toplevel_add_listener(w->xdg_toplevel, &toplevel_listener, w);
     xdg_toplevel_set_title(w->xdg_toplevel, "ulisten");
     xdg_toplevel_set_app_id(w->xdg_toplevel, "ulisten");
+    if (w->toplevel_icon_manager) {
+        struct xdg_toplevel_icon_v1 *icon =
+            xdg_toplevel_icon_manager_v1_create_icon(w->toplevel_icon_manager);
+        xdg_toplevel_icon_v1_set_name(icon, "ulisten");
+        xdg_toplevel_icon_manager_v1_set_icon(w->toplevel_icon_manager,
+                                              w->xdg_toplevel, icon);
+        xdg_toplevel_icon_v1_destroy(icon);
+    }
     wl_surface_commit(w->surface);
 
     if (wl_display_roundtrip(w->display) < 0) {
@@ -1042,6 +1079,8 @@ void wl_window_free(WlWindow *w)
     }
     if (w->wm_base)
         xdg_wm_base_destroy(w->wm_base);
+    if (w->toplevel_icon_manager)
+        xdg_toplevel_icon_manager_v1_destroy(w->toplevel_icon_manager);
     if (w->seat)
         wl_seat_destroy(w->seat);
     if (w->ddm)

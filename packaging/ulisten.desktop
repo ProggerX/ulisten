@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ulisten
+GenericName=Music Player
+Comment=Minimal M3U music player
+Exec=ulisten %f
+Icon=ulisten
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;player;playlist;m3u;mpv;
+MimeType=audio/x-mpegurl;audio/mpegurl;application/vnd.apple.mpegurl;
+StartupWMClass=ulisten
