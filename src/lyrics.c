@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 #include "scrobble.h"
 
@@ -529,12 +530,151 @@ static void result_push(uint64_t id, Lyrics *lyrics)
     pthread_mutex_unlock(&result_mutex);
 }
 
+static char *expand_tilde(const char *path)
+{
+    if (!path)
+        return NULL;
+    if (path[0] != '~' || (path[1] != '\0' && path[1] != '/'))
+        return xstrdup0(path);
+    const char *home = getenv("HOME");
+    if (!home || !home[0])
+        return xstrdup0(path);
+    if (path[1] == '\0')
+        return xstrdup0(home);
+    char *out = NULL;
+    if (asprintf(&out, "%s%s", home, path + 1) < 0)
+        out = NULL;
+    return out;
+}
+
+static char *local_path_from_url(const char *url)
+{
+    if (!url || !url[0])
+        return NULL;
+    if (strncasecmp(url, "file://", 7) == 0) {
+        const char *p = url + 7;
+        const char *slash = strchr(p, '/');
+        if (!slash)
+            return NULL;
+        size_t host_len = (size_t)(slash - p);
+        if (host_len > 0 && !(host_len == 9 && strncasecmp(p, "localhost", 9) == 0))
+            return NULL;
+        size_t n = strlen(slash);
+        char *out = malloc(n + 1);
+        if (!out)
+            abort();
+        size_t o = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (slash[i] == '%' && i + 2 < n) {
+                int h1 = slash[i + 1], h2 = slash[i + 2];
+                int a = h1 >= '0' && h1 <= '9' ? h1 - '0'
+                      : h1 >= 'a' && h1 <= 'f' ? h1 - 'a' + 10
+                      : h1 >= 'A' && h1 <= 'F' ? h1 - 'A' + 10 : -1;
+                int b = h2 >= '0' && h2 <= '9' ? h2 - '0'
+                      : h2 >= 'a' && h2 <= 'f' ? h2 - 'a' + 10
+                      : h2 >= 'A' && h2 <= 'F' ? h2 - 'A' + 10 : -1;
+                if (a >= 0 && b >= 0) {
+                    out[o++] = (char)((a << 4) | b);
+                    i += 2;
+                    continue;
+                }
+            }
+            out[o++] = slash[i];
+        }
+        out[o] = '\0';
+        char *expanded = expand_tilde(out);
+        free(out);
+        return expanded;
+    }
+    if (strstr(url, "://"))
+        return NULL;
+    return expand_tilde(url);
+}
+
+static char *read_local_file(const char *path)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return NULL;
+    size_t cap = 4096, len = 0;
+    char *buf = malloc(cap);
+    if (!buf)
+        abort();
+    for (;;) {
+        if (len + 2048 + 1 > cap) {
+            cap *= 2;
+            char *n = realloc(buf, cap);
+            if (!n)
+                abort();
+            buf = n;
+        }
+        size_t n = fread(buf + len, 1, cap - len - 1, fp);
+        len += n;
+        if (n == 0)
+            break;
+    }
+    fclose(fp);
+    buf[len] = '\0';
+    return buf;
+}
+
+/* Look for a sidecar .lrc file next to a local audio file. */
+static int try_local_lrc(const char *url, Lyrics *out)
+{
+    char *path = local_path_from_url(url);
+    if (!path)
+        return -1;
+    char *slash = strrchr(path, '/');
+    char *dot = strrchr(path, '.');
+    if (dot && (!slash || dot > slash))
+        *dot = '\0';
+    char *lrc_path = NULL;
+    if (asprintf(&lrc_path, "%s.lrc", path) < 0) {
+        free(path);
+        return -1;
+    }
+    free(path);
+    if (access(lrc_path, R_OK) != 0) {
+        size_t n = strlen(lrc_path);
+        if (n >= 4)
+            memcpy(lrc_path + n - 4, ".LRC", 4);
+        if (access(lrc_path, R_OK) != 0) {
+            free(lrc_path);
+            return -1;
+        }
+    }
+    char *data = read_local_file(lrc_path);
+    free(lrc_path);
+    if (!data)
+        return -1;
+    Lyrics parsed;
+    int rc = -1;
+    if (lyrics_parse_lrc(data, &parsed) == 0) {
+        *out = parsed;
+        rc = 0;
+    } else if (parse_plain_lines(data, &parsed, "LRC") == 0) {
+        *out = parsed;
+        rc = 0;
+    }
+    free(data);
+    return rc;
+}
+
 static void *lyrics_worker(void *arg)
 {
     LyricsJob *job = arg;
     Lyrics best;
     memset(&best, 0, sizeof(best));
     int have_synced = 0;
+
+    if (job->stream_url) {
+        Lyrics local;
+        if (try_local_lrc(job->stream_url, &local) == 0) {
+            best = local;
+            if (local.synced)
+                have_synced = 1;
+        }
+    }
 
     if (job->stream_url) {
         PlaybackReport report;

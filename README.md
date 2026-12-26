@@ -25,7 +25,8 @@ vim-style playlist text editor.
   stream headers, and use `~` paths.
 - Gapless libmpv playback with MPRIS controls and OpenSubsonic playback
   reporting.
-- Synced/plain lyrics and cover art in a resizable bottom pane.
+- Synced/plain lyrics (local `.lrc` sidecars, OpenSubsonic, LRCLIB) and cover
+  art in a resizable bottom pane.
 - Optional cava bar visualizer.
 - Streamer mode to hide sensitive URL arguments (tokens, query strings) from
   view.
@@ -89,12 +90,13 @@ plain lyrics can be scrolled with the mouse wheel over the bottom pane.
 Embedded cover art is scaled to the pane on the right and rendered
 half-transparent. Lyrics and cover scale with the pane size.
 
-Lyrics are fetched asynchronously from OpenSubsonic
-(`getLyricsBySongId`, when the track URL is a `/rest/stream` URL) and otherwise
-(or if no synced OpenSubsonic lyrics are available) from LRCLIB's search API
-using the M3U artist/title/duration; LRC timestamps and OpenSubsonic structured
-lyrics are both supported. Plain lyrics are shown as a fallback. For local
-testing, `ULISTEN_LRCLIB_URL` can override the LRCLIB base URL.
+For local audio files, a sidecar `.lrc` file with the same basename (e.g.
+`song.flac` + `song.lrc`) is read first. Otherwise lyrics are fetched
+asynchronously from OpenSubsonic (`getLyricsBySongId`, when the track URL is a
+`/rest/stream` URL) and then from LRCLIB's search API using the M3U
+artist/title/duration; LRC timestamps and OpenSubsonic structured lyrics are
+both supported. Plain lyrics are shown as a fallback. For local testing,
+`ULISTEN_LRCLIB_URL` can override the LRCLIB base URL.
 
 ### Disabling lyrics/cover
 
