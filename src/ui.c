@@ -1,0 +1,1994 @@
+#include "ui.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <pango/pangocairo.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <xkbcommon/xkbcommon-keysyms.h>
+
+#include "app.h"
+#include "wayland.h"
+
+#define UI_FONT "monospace 11"
+#define BTN_LEFT 0x110
+
+typedef struct Rect {
+    double x, y, w, h;
+} Rect;
+
+typedef enum {
+    MODE_NORMAL,
+    MODE_INSERT,
+    MODE_VISUAL,
+    MODE_COMMAND,
+} UiMode;
+
+struct Ui {
+    App *app;
+    PangoContext *pctx;
+    PangoFontDescription *font;
+    PangoLayout *layout;
+    int line_h;
+    int char_w;
+    int bar_h;
+    int editor_top;
+    int margin;
+
+    size_t first_line;
+    double scroll_x;
+    int ensure_cursor;
+
+    double pointer_x;
+    double pointer_y;
+    int dragging;
+    int pointer_down;
+
+    Rect btn_prev;
+    Rect btn_play;
+    Rect btn_next;
+
+    UiMode mode;
+    char pending_op; /* 'g', 'd', 'y' */
+    int count;
+    char cmd[256];
+    size_t cmd_len;
+    char *message;
+    int message_error;
+    int64_t message_until_ms;
+    char *yank;
+    size_t yank_len;
+    int yank_linewise;
+};
+
+static int64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void clear_message(App *app)
+{
+    if (!app || !app->ui)
+        return;
+    Ui *ui = app->ui;
+    if (ui->message) {
+        free(ui->message);
+        ui->message = NULL;
+        ui->message_error = 0;
+        ui->message_until_ms = 0;
+        app->dirty = 1;
+    }
+}
+
+static void set_message(App *app, int error, const char *fmt, ...)
+{
+    Ui *ui = app->ui;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    free(ui->message);
+    ui->message = strdup(buf);
+    if (!ui->message)
+        abort();
+    ui->message_error = error;
+    /* Errors stay long enough to read; successes are informational only. */
+    ui->message_until_ms = now_ms() + (error ? 6000 : 2000);
+    app->dirty = 1;
+}
+
+void ui_tick(App *app)
+{
+    if (!app || !app->ui)
+        return;
+    Ui *ui = app->ui;
+    if (ui->message && now_ms() >= ui->message_until_ms) {
+        free(ui->message);
+        ui->message = NULL;
+        ui->message_error = 0;
+        ui->message_until_ms = 0;
+        app->dirty = 1;
+    }
+}
+
+static void set_color(cairo_t *cr, uint32_t rgb)
+{
+    cairo_set_source_rgb(cr, ((rgb >> 16) & 0xFF) / 255.0,
+                         ((rgb >> 8) & 0xFF) / 255.0, (rgb & 0xFF) / 255.0);
+}
+
+static size_t char_len_at(const TextBuffer *tb, size_t pos)
+{
+    if (!tb->data || pos >= tb->len)
+        return 0;
+    return tb_next_char(tb->data, tb->len, pos) - pos;
+}
+
+/* Visual mode selection includes the character under the cursor. */
+static void visual_range(const App *app, size_t *start, size_t *end)
+{
+    const TextBuffer *tb = &app->text;
+    size_t a = tb->anchor;
+    size_t c = tb->cursor;
+    if (c >= a) {
+        *start = a;
+        *end = c + char_len_at(tb, c);
+    } else {
+        *start = c;
+        *end = a + char_len_at(tb, a);
+    }
+    if (*end > tb->len)
+        *end = tb->len;
+}
+
+static int active_selection(const App *app, size_t *start, size_t *end)
+{
+    const Ui *ui = app->ui;
+    const TextBuffer *tb = &app->text;
+    if (ui->mode == MODE_VISUAL) {
+        visual_range(app, start, end);
+        return *end > *start;
+    }
+    if (tb_has_selection(tb)) {
+        tb_selection_range(tb, start, end);
+        return *end > *start;
+    }
+    return 0;
+}
+
+static int copy_or_cut_selection(App *app, int cut)
+{
+    Ui *ui = app->ui;
+    TextBuffer *tb = &app->text;
+    size_t s = 0, e = 0;
+    if (!active_selection(app, &s, &e))
+        return 0;
+    const char *base = tb->data ? tb->data : "";
+    wl_window_copy(app->window, base + s, e - s);
+    if (cut) {
+        tb->anchor = s;
+        tb->cursor = e;
+        tb_delete(tb);
+        if (ui->mode == MODE_VISUAL) {
+            ui->mode = MODE_NORMAL;
+            tb->anchor = tb->cursor;
+            ui->pending_op = 0;
+            ui->count = 0;
+        }
+        app_text_changed(app);
+    }
+    return 1;
+}
+
+static void layout_set_line(Ui *ui, const char *text, size_t len)
+{
+    pango_layout_set_width(ui->layout, -1);
+    pango_layout_set_ellipsize(ui->layout, PANGO_ELLIPSIZE_NONE);
+    pango_layout_set_text(ui->layout, text ? text : "", (int)len);
+}
+
+static void line_bounds(App *app, size_t line, const char **text, size_t *len,
+                        size_t *ls_out)
+{
+    TextBuffer *tb = &app->text;
+    size_t ls = tb_line_start_at(tb, line);
+    size_t le = tb_line_end(tb, ls);
+    const char *base = tb->data ? tb->data : "";
+    *text = base + ls;
+    *len = le >= ls ? le - ls : 0;
+    if (ls_out)
+        *ls_out = ls;
+}
+
+static int editor_visible_lines(App *app)
+{
+    Ui *ui = app->ui;
+    int height = wl_window_height(app->window);
+    int v = (height - ui->editor_top - ui->margin) / (ui->line_h > 0 ? ui->line_h : 1);
+    if (v < 1)
+        v = 1;
+    return v;
+}
+
+static void ensure_cursor_visible(Ui *ui, int width, int height)
+{
+    App *app = ui->app;
+    TextBuffer *tb = &app->text;
+    size_t nlines = tb_line_count(tb);
+    size_t line = tb_line_of_offset(tb, tb->cursor);
+    int visible = (height - ui->editor_top - ui->margin) /
+                  (ui->line_h > 0 ? ui->line_h : 1);
+    if (visible < 1)
+        visible = 1;
+    if (line < ui->first_line)
+        ui->first_line = line;
+    if (line >= ui->first_line + (size_t)visible)
+        ui->first_line = line - (size_t)visible + 1;
+    if (ui->first_line >= nlines)
+        ui->first_line = nlines > 0 ? nlines - 1 : 0;
+
+    const char *text;
+    size_t len, ls;
+    line_bounds(app, line, &text, &len, &ls);
+    layout_set_line(ui, text, len);
+    size_t off = tb->cursor;
+    if (off < ls)
+        off = ls;
+    if (off > ls + len)
+        off = ls + len;
+    PangoRectangle pos;
+    pango_layout_index_to_pos(ui->layout, (int)(off - ls), &pos);
+    double cx = pos.x / (double)PANGO_SCALE;
+    double avail = width - 2 * ui->margin;
+    if (avail < 1)
+        avail = 1;
+    if (cx - ui->scroll_x > avail - 12)
+        ui->scroll_x = cx - avail + 12;
+    if (cx - ui->scroll_x < 0)
+        ui->scroll_x = cx;
+    if (ui->scroll_x < 0)
+        ui->scroll_x = 0;
+}
+
+static void format_time(char *buf, size_t cap, double sec)
+{
+    if (!(sec >= 0)) {
+        snprintf(buf, cap, "--:--");
+        return;
+    }
+    long s = (long)sec;
+    if (s >= 3600)
+        snprintf(buf, cap, "%ld:%02ld:%02ld", s / 3600, (s % 3600) / 60, s % 60);
+    else
+        snprintf(buf, cap, "%ld:%02ld", s / 60, s % 60);
+}
+
+static const char *mode_name(const Ui *ui)
+{
+    switch (ui->mode) {
+    case MODE_INSERT: return "INSERT";
+    case MODE_VISUAL: return "VISUAL";
+    case MODE_COMMAND: return "COMMAND";
+    default: return "NORMAL";
+    }
+}
+
+static void draw_button(cairo_t *cr, Ui *ui, const char *label,
+                        const char *reserve_label, double *x, Rect *rect)
+{
+    Theme *t = &ui->app->theme;
+    layout_set_line(ui, label, strlen(label));
+    int tw = 0, th = 0;
+    pango_layout_get_pixel_size(ui->layout, &tw, &th);
+    double w = tw + 8;
+    if (reserve_label) {
+        layout_set_line(ui, reserve_label, strlen(reserve_label));
+        int rw = 0, rh = 0;
+        pango_layout_get_pixel_size(ui->layout, &rw, &rh);
+        if (rw + 8 > w)
+            w = rw + 8;
+        layout_set_line(ui, label, strlen(label));
+        pango_layout_get_pixel_size(ui->layout, &tw, &th);
+    }
+    rect->x = *x;
+    rect->y = 0;
+    rect->w = w;
+    rect->h = ui->bar_h;
+    set_color(cr, t->base[13]);
+    cairo_move_to(cr, *x + 4, (ui->bar_h - th) / 2.0);
+    pango_cairo_show_layout(cr, ui->layout);
+    *x += w;
+}
+
+static void build_status(App *app, char **out)
+{
+    *out = NULL;
+    PlayerState ps = player_state(app->player);
+    int count = app->playlist ? (int)app->playlist->count : 0;
+    if (ps != PLAYER_STOPPED && app->playlist && app->current_index >= 0 &&
+        app->current_index < count) {
+        M3uEntry *e = &app->playlist->entries[app->current_index];
+        char posbuf[32], durbuf[32];
+        format_time(posbuf, sizeof(posbuf), player_position(app->player));
+        double dur = e->duration > 0 ? e->duration : player_duration(app->player);
+        format_time(durbuf, sizeof(durbuf), dur);
+        if (asprintf(out, "%s  %s / %s", e->title ? e->title : e->url, posbuf,
+                     durbuf) < 0)
+            *out = NULL;
+    } else if (count > 0) {
+        if (asprintf(out, "%d track%s - Space play - < > track - f/b seek - Ctrl+Enter line",
+                     count, count == 1 ? "" : "s") < 0)
+            *out = NULL;
+    } else {
+        *out = strdup("i insert - : commands - drop .m3u / Ctrl+V paste");
+    }
+}
+
+void ui_free(Ui *ui)
+{
+    if (!ui)
+        return;
+    free(ui->message);
+    free(ui->yank);
+    if (ui->layout)
+        g_object_unref(ui->layout);
+    if (ui->font)
+        pango_font_description_free(ui->font);
+    if (ui->pctx)
+        g_object_unref(ui->pctx);
+    free(ui);
+}
+
+Ui *ui_new(App *app)
+{
+    Ui *ui = calloc(1, sizeof(*ui));
+    if (!ui)
+        abort();
+    ui->app = app;
+    ui->mode = MODE_NORMAL;
+    ui->pctx = pango_font_map_create_context(pango_cairo_font_map_get_default());
+    if (!ui->pctx) {
+        free(ui);
+        return NULL;
+    }
+    ui->font = pango_font_description_from_string(UI_FONT);
+    ui->layout = pango_layout_new(ui->pctx);
+    pango_layout_set_font_description(ui->layout, ui->font);
+
+    PangoFontMetrics *metrics = pango_context_get_metrics(ui->pctx, ui->font, NULL);
+    int lh = PANGO_PIXELS(pango_font_metrics_get_height(metrics));
+    int cw = PANGO_PIXELS(pango_font_metrics_get_approximate_digit_width(metrics));
+    pango_font_metrics_unref(metrics);
+    ui->line_h = lh > 0 ? lh : 16;
+    ui->char_w = cw > 0 ? cw : 8;
+    ui->bar_h = ui->line_h + 4;
+    ui->editor_top = ui->bar_h + 3;
+    ui->margin = 4;
+    ui->ensure_cursor = 1;
+    return ui;
+}
+
+void ui_ensure_cursor(App *app)
+{
+    if (app && app->ui) {
+        app->ui->ensure_cursor = 1;
+        app->dirty = 1;
+    }
+}
+
+void ui_reset_view(App *app)
+{
+    if (!app || !app->ui)
+        return;
+    Ui *ui = app->ui;
+    ui->first_line = 0;
+    ui->scroll_x = 0;
+    ui->ensure_cursor = 1;
+    ui->mode = MODE_NORMAL;
+    ui->pending_op = 0;
+    ui->count = 0;
+    ui->cmd_len = 0;
+    ui->cmd[0] = '\0';
+    clear_message(app);
+    app->dirty = 1;
+}
+
+void ui_draw(App *app)
+{
+    Ui *ui = app->ui;
+    if (!ui || !app->window)
+        return;
+    int width = 0, height = 0;
+    cairo_t *cr = wl_window_begin_frame(app->window, &width, &height);
+    if (!cr)
+        return;
+    Theme *t = &app->theme;
+    TextBuffer *tb = &app->text;
+
+    set_color(cr, t->base[0]);
+    cairo_rectangle(cr, 0, 0, width, height);
+    cairo_fill(cr);
+
+    if (ui->ensure_cursor) {
+        ensure_cursor_visible(ui, width, height);
+        ui->ensure_cursor = 0;
+    }
+    size_t nlines = tb_line_count(tb);
+    if (ui->first_line >= nlines)
+        ui->first_line = nlines > 0 ? nlines - 1 : 0;
+
+    /* Top bar: flat rectangle with flat text buttons. */
+    set_color(cr, t->base[1]);
+    cairo_rectangle(cr, 0, 0, width, ui->bar_h);
+    cairo_fill(cr);
+    set_color(cr, t->base[2]);
+    cairo_rectangle(cr, 0, ui->bar_h - 1, width, 1);
+    cairo_fill(cr);
+
+    PlayerState ps = player_state(app->player);
+    const char *play_label = ps == PLAYER_PLAYING ? "pause" : "play";
+    double bx = ui->margin;
+    draw_button(cr, ui, "prev", NULL, &bx, &ui->btn_prev);
+    draw_button(cr, ui, play_label, "pause", &bx, &ui->btn_play);
+    draw_button(cr, ui, "next", NULL, &bx, &ui->btn_next);
+
+    /* Right-aligned mode indicator. */
+    const char *mname = mode_name(ui);
+    layout_set_line(ui, mname, strlen(mname));
+    int mw = 0, mh = 0;
+    pango_layout_get_pixel_size(ui->layout, &mw, &mh);
+    double mode_x = width - ui->margin - mw;
+    set_color(cr, t->base[3]);
+    cairo_move_to(cr, mode_x, (ui->bar_h - mh) / 2.0);
+    pango_cairo_show_layout(cr, ui->layout);
+
+    /* Status / command / message area. */
+    char *shown = NULL;
+    uint32_t text_color = t->base[5];
+    int is_command = 0;
+    if (ui->mode == MODE_COMMAND) {
+        if (asprintf(&shown, ":%s", ui->cmd) < 0)
+            shown = NULL;
+        text_color = t->base[5];
+        is_command = 1;
+    } else if (ui->message) {
+        shown = strdup(ui->message);
+        text_color = ui->message_error ? t->base[8] : t->base[11];
+    } else {
+        build_status(app, &shown);
+        text_color = (ps == PLAYER_STOPPED) ? t->base[3] : t->base[5];
+    }
+    if (shown) {
+        double sx = bx + 4;
+        double avail = mode_x - 6 - sx;
+        if (avail > 1) {
+            cairo_save(cr);
+            cairo_rectangle(cr, sx, 0, avail, ui->bar_h);
+            cairo_clip(cr);
+            layout_set_line(ui, shown, strlen(shown));
+            int sw = 0, sh = 0;
+            pango_layout_get_pixel_size(ui->layout, &sw, &sh);
+            set_color(cr, text_color);
+            cairo_move_to(cr, sx, (ui->bar_h - sh) / 2.0);
+            pango_cairo_show_layout(cr, ui->layout);
+            if (is_command) {
+                set_color(cr, t->base[13]);
+                cairo_rectangle(cr, sx + sw + 1, 3, 2, ui->bar_h - 6);
+                cairo_fill(cr);
+            }
+            cairo_restore(cr);
+        }
+        free(shown);
+    }
+
+    /* Editor area. */
+    cairo_save(cr);
+    cairo_rectangle(cr, 0, ui->bar_h, width, height - ui->bar_h);
+    cairo_clip(cr);
+
+    int playing_line = -1;
+    if (app->playlist && app->current_index >= 0 &&
+        (size_t)app->current_index < app->playlist->count)
+        playing_line = app->playlist->entries[app->current_index].line;
+
+    size_t cursor_line = tb_line_of_offset(tb, tb->cursor);
+    size_t sel_start = 0, sel_end = 0;
+    int has_sel = active_selection(app, &sel_start, &sel_end);
+
+    int visible = editor_visible_lines(app);
+    int have_cursor = 0;
+    double cur_x = 0, cur_y = 0, cur_h = ui->line_h, cur_w = ui->char_w;
+    int block_cursor = ui->mode != MODE_INSERT;
+
+    for (size_t i = ui->first_line;
+         i < nlines && (int)(i - ui->first_line) <= visible; i++) {
+        double y = ui->editor_top + (double)(i - ui->first_line) * ui->line_h;
+        if (y > height)
+            break;
+        const char *text;
+        size_t len, ls;
+        line_bounds(app, i, &text, &len, &ls);
+        layout_set_line(ui, text, len);
+        double x = ui->margin - ui->scroll_x;
+
+        if ((int)i == playing_line) {
+            set_color(cr, t->base[1]);
+            cairo_rectangle(cr, 0, y, width, ui->line_h);
+            cairo_fill(cr);
+            set_color(cr, t->base[11]);
+            cairo_rectangle(cr, 0, y, 2, ui->line_h);
+            cairo_fill(cr);
+        }
+
+        if (has_sel && sel_end > ls && sel_start < ls + len) {
+            size_t si = sel_start > ls ? sel_start - ls : 0;
+            size_t ei = sel_end < ls + len ? sel_end - ls : len;
+            if (si > len)
+                si = len;
+            if (ei > len)
+                ei = len;
+            if (ei > si) {
+                PangoRectangle r1, r2;
+                pango_layout_index_to_pos(ui->layout, (int)si, &r1);
+                pango_layout_index_to_pos(ui->layout, (int)ei, &r2);
+                double x1 = x + r1.x / (double)PANGO_SCALE;
+                double x2 = x + r2.x / (double)PANGO_SCALE;
+                if (x2 > x1) {
+                    set_color(cr, t->base[2]);
+                    cairo_rectangle(cr, x1, y, x2 - x1, ui->line_h);
+                    cairo_fill(cr);
+                }
+            }
+        }
+
+        int is_comment = len > 0 && text[0] == '#';
+        set_color(cr, is_comment ? t->base[3] : t->base[5]);
+        cairo_move_to(cr, x, y);
+        pango_cairo_show_layout(cr, ui->layout);
+
+        if (i == cursor_line) {
+            size_t off = tb->cursor;
+            if (off < ls)
+                off = ls;
+            if (off > ls + len)
+                off = ls + len;
+            int idx = (int)(off - ls);
+            PangoRectangle cp;
+            pango_layout_index_to_pos(ui->layout, idx, &cp);
+            cur_x = x + cp.x / (double)PANGO_SCALE;
+            cur_y = y + cp.y / (double)PANGO_SCALE;
+            cur_h = cp.height / (double)PANGO_SCALE;
+            if (cur_h <= 0)
+                cur_h = ui->line_h;
+            if (block_cursor) {
+                int nextidx = idx;
+                if ((size_t)idx < len) {
+                    size_t n = tb_next_char(text, len, (size_t)idx);
+                    nextidx = (int)n;
+                }
+                PangoRectangle np;
+                pango_layout_index_to_pos(ui->layout, nextidx, &np);
+                double w = (np.x - cp.x) / (double)PANGO_SCALE;
+                cur_w = w > 1.5 ? w : ui->char_w;
+            }
+            have_cursor = 1;
+        }
+    }
+
+    if (have_cursor && ui->mode != MODE_COMMAND) {
+        set_color(cr, t->base[13]);
+        if (block_cursor) {
+            double cy = ui->editor_top +
+                        (double)(cursor_line - ui->first_line) * ui->line_h;
+            cairo_rectangle(cr, cur_x, cy, cur_w, ui->line_h);
+            cairo_fill(cr);
+            const char *ctext;
+            size_t clen, cls;
+            line_bounds(app, cursor_line, &ctext, &clen, &cls);
+            layout_set_line(ui, ctext, clen);
+            cairo_save(cr);
+            cairo_rectangle(cr, cur_x, cy, cur_w, ui->line_h);
+            cairo_clip(cr);
+            set_color(cr, t->base[0]);
+            cairo_move_to(cr, ui->margin - ui->scroll_x, cy);
+            pango_cairo_show_layout(cr, ui->layout);
+            cairo_restore(cr);
+        } else {
+            cairo_rectangle(cr, cur_x, cur_y, 2, cur_h);
+            cairo_fill(cr);
+        }
+    }
+
+    cairo_restore(cr);
+    wl_window_end_frame(app->window, cr);
+}
+
+/* --- cursor / motion helpers --- */
+
+static void set_cursor_abs(App *app, size_t pos, int extend)
+{
+    Ui *ui = app->ui;
+    TextBuffer *tb = &app->text;
+    if (pos > tb->len)
+        pos = tb->len;
+    tb->cursor = pos;
+    if (!extend)
+        tb->anchor = pos;
+    tb->goal_set = 0;
+    ui->ensure_cursor = 1;
+    app->dirty = 1;
+}
+
+static size_t first_nonblank(const TextBuffer *tb, size_t ls, size_t le)
+{
+    const char *d = tb->data ? tb->data : "";
+    while (ls < le && (d[ls] == ' ' || d[ls] == '\t'))
+        ls++;
+    return ls;
+}
+
+static size_t vim_last_line(const TextBuffer *tb)
+{
+    size_t n = tb_line_count(tb);
+    if (n <= 1)
+        return 0;
+    if (tb->len > 0 && tb->data && tb->data[tb->len - 1] == '\n')
+        n--;
+    return n - 1;
+}
+
+static void goto_line(App *app, size_t line, int extend)
+{
+    TextBuffer *tb = &app->text;
+    size_t last = vim_last_line(tb);
+    if (line > last)
+        line = last;
+    size_t ls = tb_line_start_at(tb, line);
+    size_t le = tb_line_end(tb, ls);
+    size_t pos = first_nonblank(tb, ls, le);
+    set_cursor_abs(app, pos, extend);
+}
+
+static int is_space_char(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+}
+
+static size_t word_forward(const TextBuffer *tb, size_t pos)
+{
+    const char *d = tb->data ? tb->data : "";
+    size_t len = tb->len;
+    if (pos > len)
+        pos = len;
+    while (pos < len && !is_space_char(d[pos]))
+        pos = tb_next_char(d, len, pos);
+    while (pos < len && is_space_char(d[pos]))
+        pos++;
+    return pos;
+}
+
+static size_t word_backward(const TextBuffer *tb, size_t pos)
+{
+    const char *d = tb->data ? tb->data : "";
+    if (pos == 0 || !tb->data)
+        return 0;
+    if (pos > tb->len)
+        pos = tb->len;
+    pos = tb_prev_char(d, pos);
+    while (pos > 0 && is_space_char(d[pos]))
+        pos = tb_prev_char(d, pos);
+    while (pos > 0 && !is_space_char(d[tb_prev_char(d, pos)]))
+        pos = tb_prev_char(d, pos);
+    return pos;
+}
+
+static size_t word_end(const TextBuffer *tb, size_t pos)
+{
+    const char *d = tb->data ? tb->data : "";
+    size_t len = tb->len;
+    if (pos >= len)
+        return len;
+    while (pos < len && is_space_char(d[pos]))
+        pos++;
+    if (pos >= len)
+        return len;
+    while (pos < len && !is_space_char(d[pos]))
+        pos = tb_next_char(d, len, pos);
+    return pos > 0 ? tb_prev_char(d, pos) : 0;
+}
+
+static void move_word_fwd(App *app, int count, int extend)
+{
+    TextBuffer *tb = &app->text;
+    for (int i = 0; i < count; i++) {
+        size_t np = word_forward(tb, tb->cursor);
+        if (np == tb->cursor && i > 0)
+            break;
+        set_cursor_abs(app, np, extend);
+    }
+}
+
+static void move_word_bwd(App *app, int count, int extend)
+{
+    TextBuffer *tb = &app->text;
+    for (int i = 0; i < count; i++) {
+        size_t np = word_backward(tb, tb->cursor);
+        if (np == tb->cursor && i > 0)
+            break;
+        set_cursor_abs(app, np, extend);
+    }
+}
+
+static void move_word_end(App *app, int count, int extend)
+{
+    TextBuffer *tb = &app->text;
+    for (int i = 0; i < count; i++) {
+        size_t np = word_end(tb, tb->cursor);
+        if (np == tb->cursor && i > 0)
+            break;
+        set_cursor_abs(app, np, extend);
+    }
+}
+
+static void move_h(App *app, int count, int extend)
+{
+    TextBuffer *tb = &app->text;
+    const char *d = tb->data ? tb->data : "";
+    for (int i = 0; i < count; i++) {
+        size_t ls = tb_line_start(tb, tb->cursor);
+        if (tb->cursor <= ls)
+            break;
+        size_t np = tb_prev_char(d, tb->cursor);
+        set_cursor_abs(app, np, extend);
+    }
+}
+
+static void move_l(App *app, int count, int extend)
+{
+    TextBuffer *tb = &app->text;
+    const char *d = tb->data ? tb->data : "";
+    for (int i = 0; i < count; i++) {
+        size_t le = tb_line_end(tb, tb->cursor);
+        if (tb->cursor >= le)
+            break;
+        size_t np = tb_next_char(d, tb->len, tb->cursor);
+        set_cursor_abs(app, np, extend);
+    }
+}
+
+static void move_vert(App *app, int dir, int count, int extend)
+{
+    TextBuffer *tb = &app->text;
+    size_t last = vim_last_line(tb);
+    for (int i = 0; i < count; i++) {
+        size_t line = tb_line_of_offset(tb, tb->cursor);
+        if (dir < 0 && line == 0)
+            break;
+        if (dir > 0 && line >= last)
+            break;
+        if (dir < 0)
+            tb_move_up(tb, extend);
+        else
+            tb_move_down(tb, extend);
+    }
+    if (!extend)
+        tb->anchor = tb->cursor;
+    tb->goal_set = 1;
+    app->ui->ensure_cursor = 1;
+    app->dirty = 1;
+}
+
+static int take_count(Ui *ui)
+{
+    int n = ui->count > 0 ? ui->count : 1;
+    ui->count = 0;
+    return n;
+}
+
+/* --- yank / delete / paste --- */
+
+static void set_yank(App *app, const char *data, size_t len, int linewise)
+{
+    Ui *ui = app->ui;
+    char *copy = malloc(len + 1);
+    if (!copy)
+        abort();
+    if (len)
+        memcpy(copy, data, len);
+    copy[len] = '\0';
+    free(ui->yank);
+    ui->yank = copy;
+    ui->yank_len = len;
+    ui->yank_linewise = linewise;
+}
+
+static void yank_lines(App *app, int count)
+{
+    TextBuffer *tb = &app->text;
+    size_t line = tb_line_of_offset(tb, tb->cursor);
+    size_t last = vim_last_line(tb);
+    if (line > last)
+        line = last;
+    size_t vlines = last + 1;
+    size_t start = tb_line_start_at(tb, line);
+    size_t end_line = line + (size_t)count;
+    size_t end = end_line < vlines ? tb_line_start_at(tb, end_line) : tb->len;
+    size_t len = end - start;
+    const char *base = tb->data ? tb->data : "";
+    int need_nl = !(len > 0 && base[start + len - 1] == '\n');
+    char *buf = malloc(len + (need_nl ? 1 : 0) + 1);
+    if (!buf)
+        abort();
+    if (len)
+        memcpy(buf, base + start, len);
+    if (need_nl)
+        buf[len++] = '\n';
+    buf[len] = '\0';
+    set_yank(app, buf, len, 1);
+    free(buf);
+}
+
+static void delete_lines(App *app, int count)
+{
+    TextBuffer *tb = &app->text;
+    size_t line = tb_line_of_offset(tb, tb->cursor);
+    size_t last = vim_last_line(tb);
+    if (line > last)
+        line = last;
+    size_t vlines = last + 1;
+    size_t start = tb_line_start_at(tb, line);
+    size_t end_line = line + (size_t)count;
+    size_t end = end_line < vlines ? tb_line_start_at(tb, end_line) : tb->len;
+    if (end <= start)
+        return;
+    const char *base = tb->data ? tb->data : "";
+    size_t len = end - start;
+    int need_nl = !(len > 0 && base[start + len - 1] == '\n');
+    char *buf = malloc(len + (need_nl ? 1 : 0) + 1);
+    if (!buf)
+        abort();
+    if (len)
+        memcpy(buf, base + start, len);
+    if (need_nl)
+        buf[len++] = '\n';
+    buf[len] = '\0';
+    set_yank(app, buf, len, 1);
+    free(buf);
+
+    tb->anchor = start;
+    tb->cursor = end;
+    tb_delete(tb);
+    if (tb->cursor > start)
+        tb->cursor = start;
+    size_t vim_last = vim_last_line(tb);
+    if (tb_line_of_offset(tb, tb->cursor) > vim_last) {
+        size_t ls = tb_line_start_at(tb, vim_last);
+        size_t le = tb_line_end(tb, ls);
+        size_t pos = le > ls ? tb_prev_char(tb->data ? tb->data : "", le) : ls;
+        tb->cursor = pos;
+    }
+    tb->anchor = tb->cursor;
+    app->ui->ensure_cursor = 1;
+    app->dirty = 1;
+    app_text_changed(app);
+}
+
+static void paste_register(App *app, int before)
+{
+    Ui *ui = app->ui;
+    if (!ui->yank || ui->yank_len == 0)
+        return;
+    TextBuffer *tb = &app->text;
+    if (ui->yank_linewise) {
+        size_t line = tb_line_of_offset(tb, tb->cursor);
+        size_t ls = tb_line_start_at(tb, line);
+        size_t le = tb_line_end(tb, ls);
+        const char *ydata = ui->yank;
+        size_t ylen = ui->yank_len;
+        if (before) {
+            set_cursor_abs(app, ls, 0);
+            tb_insert(tb, ydata, ylen);
+            app_text_changed(app);
+        } else if (tb->len == 0) {
+            set_cursor_abs(app, 0, 0);
+            tb_insert(tb, ydata, ylen);
+            app_text_changed(app);
+        } else if (le < tb->len && tb->data[le] == '\n') {
+            set_cursor_abs(app, le + 1, 0);
+            tb_insert(tb, ydata, ylen);
+            app_text_changed(app);
+        } else {
+            char *tmp = malloc(ylen + 2);
+            if (!tmp)
+                abort();
+            tmp[0] = '\n';
+            size_t copy_len = ylen;
+            if (copy_len > 0 && ydata[copy_len - 1] == '\n')
+                copy_len--;
+            memcpy(tmp + 1, ydata, copy_len);
+            tmp[1 + copy_len] = '\0';
+            set_cursor_abs(app, tb->len, 0);
+            tb_insert(tb, tmp, copy_len + 1);
+            free(tmp);
+            tb->cursor = tb->len;
+            tb->anchor = tb->cursor;
+            app_text_changed(app);
+        }
+    } else {
+        size_t pos;
+        if (before) {
+            pos = tb->cursor;
+        } else {
+            size_t le = tb_line_end(tb, tb->cursor);
+            if (tb->cursor < le) {
+                pos = tb_next_char(tb->data ? tb->data : "", tb->len, tb->cursor);
+            } else {
+                pos = tb->cursor;
+            }
+        }
+        set_cursor_abs(app, pos, 0);
+        tb_insert(tb, ui->yank, ui->yank_len);
+        app_text_changed(app);
+    }
+    app->ui->ensure_cursor = 1;
+    app->dirty = 1;
+}
+
+/* --- insert mode transitions --- */
+
+static void enter_insert(App *app)
+{
+    Ui *ui = app->ui;
+    ui->mode = MODE_INSERT;
+    ui->pending_op = 0;
+    ui->count = 0;
+    tb_undo_group_begin(&app->text);
+    ui->ensure_cursor = 1;
+    app->dirty = 1;
+}
+
+static void leave_insert(App *app)
+{
+    Ui *ui = app->ui;
+    if (ui->mode == MODE_INSERT) {
+        tb_undo_group_end(&app->text);
+        TextBuffer *tb = &app->text;
+        const char *d = tb->data ? tb->data : "";
+        size_t ls = tb_line_start(tb, tb->cursor);
+        if (tb->cursor > ls)
+            tb->cursor = tb_prev_char(d, tb->cursor);
+        tb->anchor = tb->cursor;
+        tb->goal_set = 0;
+    }
+    ui->mode = MODE_NORMAL;
+    ui->pending_op = 0;
+    ui->count = 0;
+    ui->ensure_cursor = 1;
+    app->dirty = 1;
+}
+
+static void exit_visual(App *app)
+{
+    Ui *ui = app->ui;
+    ui->mode = MODE_NORMAL;
+    ui->pending_op = 0;
+    ui->count = 0;
+    app->text.anchor = app->text.cursor;
+    app->dirty = 1;
+}
+
+static void open_line(App *app, int below)
+{
+    TextBuffer *tb = &app->text;
+    size_t line = tb_line_of_offset(tb, tb->cursor);
+    size_t ls = tb_line_start_at(tb, line);
+    size_t le = tb_line_end(tb, ls);
+    enter_insert(app);
+    if (below) {
+        tb->cursor = le;
+        tb->anchor = le;
+        tb_insert(tb, "\n", 1);
+    } else {
+        tb->cursor = ls;
+        tb->anchor = ls;
+        tb_insert(tb, "\n", 1);
+        tb->cursor = ls;
+        tb->anchor = ls;
+    }
+    tb->goal_set = 0;
+    app_text_changed(app);
+    app->ui->ensure_cursor = 1;
+}
+
+/* --- ex commands --- */
+
+static char *trim_inplace(char *s)
+{
+    while (*s && isspace((unsigned char)*s))
+        s++;
+    size_t n = strlen(s);
+    while (n > 0 && isspace((unsigned char)s[n - 1]))
+        s[--n] = '\0';
+    return s;
+}
+
+static void strip_quotes(char *s)
+{
+    size_t n = strlen(s);
+    if (n >= 2 && ((s[0] == '"' && s[n - 1] == '"') ||
+                   (s[0] == '\'' && s[n - 1] == '\''))) {
+        s[n - 1] = '\0';
+        memmove(s, s + 1, n - 1);
+    }
+}
+
+static void execute_command(App *app)
+{
+    Ui *ui = app->ui;
+    char buf[256];
+    memcpy(buf, ui->cmd, ui->cmd_len);
+    buf[ui->cmd_len] = '\0';
+    ui->cmd_len = 0;
+    ui->cmd[0] = '\0';
+    ui->mode = MODE_NORMAL;
+    ui->pending_op = 0;
+    ui->count = 0;
+    ui->ensure_cursor = 1;
+    clear_message(app);
+    app->dirty = 1;
+
+    char *cmd = trim_inplace(buf);
+    if (!cmd[0])
+        return;
+
+    char *arg = cmd;
+    while (*arg && !isspace((unsigned char)*arg))
+        arg++;
+    if (*arg)
+        *arg++ = '\0';
+    arg = trim_inplace(arg);
+
+    int bang = 0;
+    size_t clen = strlen(cmd);
+    if (clen > 0 && cmd[clen - 1] == '!') {
+        bang = 1;
+        cmd[clen - 1] = '\0';
+    }
+    strip_quotes(arg);
+
+    int all_digits = cmd[0] != '\0';
+    for (const char *p = cmd; *p; p++) {
+        if (!isdigit((unsigned char)*p)) {
+            all_digits = 0;
+            break;
+        }
+    }
+
+    if (strcmp(cmd, "q") == 0 || strcmp(cmd, "quit") == 0) {
+        if (app->modified && !bang) {
+            set_message(app, 1,
+                        "E37: No write since last change (add ! to override)");
+            return;
+        }
+        app->running = 0;
+        return;
+    }
+    if (strcmp(cmd, "w") == 0 || strcmp(cmd, "write") == 0) {
+        const char *path = arg[0] ? arg : NULL;
+        if (app_save_to(app, path) == 0) {
+            set_message(app, 0, "\"%s\" written",
+                        app->source_path ? app->source_path : "playlist.m3u");
+        } else {
+            set_message(app, 1, "E212: Can't open file for writing: %s",
+                        path ? path : (app->source_path ? app->source_path
+                                                        : "playlist.m3u"));
+        }
+        return;
+    }
+    if (strcmp(cmd, "wq") == 0 || strcmp(cmd, "x") == 0 ||
+        strcmp(cmd, "xit") == 0) {
+        if (app_save_to(app, NULL) == 0) {
+            app->running = 0;
+        } else {
+            set_message(app, 1, "E212: Can't open file for writing: %s",
+                        app->source_path ? app->source_path : "playlist.m3u");
+        }
+        return;
+    }
+    if (strcmp(cmd, "e") == 0 || strcmp(cmd, "edit") == 0) {
+        if (!arg[0]) {
+            set_message(app, 1, "E32: No file name");
+            return;
+        }
+        if (app->modified && !bang) {
+            set_message(app, 1,
+                        "E37: No write since last change (add ! to override)");
+            return;
+        }
+        if (app_load_file(app, arg) != 0) {
+            set_message(app, 1, "E484: Can't open file %s", arg);
+            return;
+        }
+        ui_reset_view(app);
+        set_message(app, 0, "\"%s\" loaded", app->source_path ? app->source_path : arg);
+        return;
+    }
+    if (strcmp(cmd, "play") == 0) {
+        app_play(app);
+        return;
+    }
+    if (strcmp(cmd, "pause") == 0) {
+        app_pause(app);
+        return;
+    }
+    if (strcmp(cmd, "playpause") == 0 || strcmp(cmd, "toggle") == 0) {
+        app_toggle_pause(app);
+        return;
+    }
+    if (strcmp(cmd, "stop") == 0) {
+        app_stop(app);
+        return;
+    }
+    if (strcmp(cmd, "next") == 0 || strcmp(cmd, "n") == 0) {
+        app_next(app);
+        return;
+    }
+    if (strcmp(cmd, "prev") == 0 || strcmp(cmd, "previous") == 0) {
+        app_prev(app);
+        return;
+    }
+    if (strcmp(cmd, "playline") == 0 || strcmp(cmd, "playat") == 0) {
+        app_play_selected(app);
+        return;
+    }
+    if (strcmp(cmd, "seek") == 0) {
+        if (!arg[0]) {
+            set_message(app, 1, "E471: Argument required");
+            return;
+        }
+        char *endp = NULL;
+        double val = strtod(arg, &endp);
+        if (endp == arg || (endp && *endp && strcmp(endp, "s") != 0)) {
+            set_message(app, 1, "E474: Invalid argument");
+            return;
+        }
+        if (arg[0] == '+' || arg[0] == '-')
+            app_seek_relative(app, val);
+        else
+            app_seek_absolute(app, val);
+        return;
+    }
+    if (strcmp(cmd, "volume") == 0 || strcmp(cmd, "vol") == 0) {
+        double cur = player_volume(app->player);
+        if (!arg[0]) {
+            set_message(app, 0, "volume: %d%%", (int)lround(cur * 100.0));
+            return;
+        }
+        char *endp = NULL;
+        double val = strtod(arg, &endp);
+        if (endp == arg || (endp && *endp && strcmp(endp, "%") != 0)) {
+            set_message(app, 1, "E474: Invalid argument");
+            return;
+        }
+        double next;
+        if (arg[0] == '+' || arg[0] == '-')
+            next = cur + val / 100.0;
+        else if (val > 1.0)
+            next = val / 100.0;
+        else
+            next = val;
+        player_set_volume(app->player, next);
+        app->dirty = 1;
+        set_message(app, 0, "volume: %d%%",
+                    (int)lround(player_volume(app->player) * 100.0));
+        return;
+    }
+    if (all_digits) {
+        long line = atol(cmd);
+        if (line < 1)
+            line = 1;
+        goto_line(app, (size_t)(line - 1), 0);
+        return;
+    }
+    if (strcmp(cmd, "$") == 0) {
+        goto_line(app, vim_last_line(&app->text), 0);
+        return;
+    }
+    set_message(app, 1, "E492: Not an editor command: %s", cmd);
+}
+
+/* --- pointer handling --- */
+
+static void set_cursor_from_point(App *app, double x, double y, int extend)
+{
+    Ui *ui = app->ui;
+    TextBuffer *tb = &app->text;
+    size_t nlines = tb_line_count(tb);
+    double rel = (y - ui->editor_top) / (ui->line_h > 0 ? ui->line_h : 1);
+    if (rel < 0)
+        rel = 0;
+    size_t line = ui->first_line + (size_t)rel;
+    if (line >= nlines)
+        line = nlines > 0 ? nlines - 1 : 0;
+    const char *text;
+    size_t len, ls;
+    line_bounds(app, line, &text, &len, &ls);
+    layout_set_line(ui, text, len);
+    double lx = x - ui->margin + ui->scroll_x;
+    if (lx < 0)
+        lx = 0;
+    int index = 0, trailing = 0;
+    pango_layout_xy_to_index(ui->layout, (int)(lx * PANGO_SCALE),
+                             ui->line_h * PANGO_SCALE / 2, &index, &trailing);
+    index += trailing;
+    if (index < 0)
+        index = 0;
+    if ((size_t)index > len)
+        index = (int)len;
+    size_t off = ls + (size_t)index;
+    tb->cursor = off;
+    if (!extend)
+        tb->anchor = off;
+    tb->goal_set = 0;
+    ui->ensure_cursor = 1;
+    app->dirty = 1;
+}
+
+static int rect_contains(const Rect *r, double x, double y)
+{
+    return x >= r->x && x <= r->x + r->w && y >= r->y && y <= r->y + r->h;
+}
+
+void ui_handle_pointer_button(App *app, uint32_t button, int pressed, double x, double y)
+{
+    Ui *ui = app->ui;
+    if (!ui)
+        return;
+    ui->pointer_x = x;
+    ui->pointer_y = y;
+    if (pressed) {
+        if (y < ui->bar_h) {
+            if (rect_contains(&ui->btn_prev, x, y)) {
+                app_prev(app);
+            } else if (rect_contains(&ui->btn_play, x, y)) {
+                app_toggle_pause(app);
+            } else if (rect_contains(&ui->btn_next, x, y)) {
+                app_next(app);
+            }
+            return;
+        }
+        if (button == BTN_LEFT) {
+            int extend = (ui->mode == MODE_VISUAL);
+            set_cursor_from_point(app, x, y, extend);
+            ui->dragging = 1;
+            ui->pointer_down = 1;
+        }
+    } else {
+        if (button == BTN_LEFT) {
+            ui->dragging = 0;
+            ui->pointer_down = 0;
+        }
+    }
+}
+
+void ui_handle_pointer_motion(App *app, double x, double y)
+{
+    Ui *ui = app->ui;
+    if (!ui)
+        return;
+    ui->pointer_x = x;
+    ui->pointer_y = y;
+    if (ui->dragging && ui->pointer_down && ui->mode != MODE_COMMAND) {
+        set_cursor_from_point(app, x, y, ui->mode == MODE_VISUAL);
+    }
+}
+
+void ui_handle_pointer_axis(App *app, double dx, double dy)
+{
+    (void)dx;
+    Ui *ui = app->ui;
+    if (!ui || dy == 0)
+        return;
+    size_t nlines = tb_line_count(&app->text);
+    long delta = dy > 0 ? 3 : -3;
+    long nl = (long)nlines - 1;
+    if (nl < 0)
+        nl = 0;
+    long target = (long)ui->first_line + delta;
+    if (target < 0)
+        target = 0;
+    if (target > nl)
+        target = nl;
+    ui->first_line = (size_t)target;
+    app->dirty = 1;
+}
+
+/* --- vim key handlers --- */
+
+static void handle_command_key(App *app, uint32_t keysym, const char *text,
+                               uint32_t mods, int ctrl)
+{
+    Ui *ui = app->ui;
+    if (keysym == XKB_KEY_Escape || (ctrl && (keysym == XKB_KEY_c || keysym == XKB_KEY_C))) {
+        ui->mode = MODE_NORMAL;
+        ui->cmd_len = 0;
+        ui->cmd[0] = '\0';
+        ui->count = 0;
+        app->dirty = 1;
+        return;
+    }
+    if (keysym == XKB_KEY_Return || keysym == XKB_KEY_KP_Enter) {
+        execute_command(app);
+        return;
+    }
+    if (keysym == XKB_KEY_BackSpace) {
+        if (ui->cmd_len > 0) {
+            ui->cmd_len = tb_prev_char(ui->cmd, ui->cmd_len);
+            ui->cmd[ui->cmd_len] = '\0';
+            app->dirty = 1;
+        }
+        return;
+    }
+    if (ctrl && (keysym == XKB_KEY_u || keysym == XKB_KEY_U)) {
+        ui->cmd_len = 0;
+        ui->cmd[0] = '\0';
+        app->dirty = 1;
+        return;
+    }
+    if (!ctrl && !(mods & (WL_MOD_ALT | WL_MOD_SUPER)) && text && text[0]) {
+        unsigned char c0 = (unsigned char)text[0];
+        if (c0 >= 0x20 && c0 != 0x7F) {
+            size_t n = strlen(text);
+            if (ui->cmd_len + n + 1 < sizeof(ui->cmd)) {
+                memcpy(ui->cmd + ui->cmd_len, text, n);
+                ui->cmd_len += n;
+                ui->cmd[ui->cmd_len] = '\0';
+                app->dirty = 1;
+            }
+        }
+    }
+}
+
+static void handle_insert_key(App *app, uint32_t keysym, const char *text, uint32_t mods)
+{
+    Ui *ui = app->ui;
+    TextBuffer *tb = &app->text;
+    if (keysym == XKB_KEY_Escape) {
+        leave_insert(app);
+        return;
+    }
+    if (keysym == XKB_KEY_Left) {
+        tb_move_left(tb, 0);
+        ui->ensure_cursor = 1;
+        app->dirty = 1;
+        return;
+    }
+    if (keysym == XKB_KEY_Right) {
+        tb_move_right(tb, 0);
+        ui->ensure_cursor = 1;
+        app->dirty = 1;
+        return;
+    }
+    if (keysym == XKB_KEY_Up) {
+        tb_move_up(tb, 0);
+        ui->ensure_cursor = 1;
+        app->dirty = 1;
+        return;
+    }
+    if (keysym == XKB_KEY_Down) {
+        tb_move_down(tb, 0);
+        ui->ensure_cursor = 1;
+        app->dirty = 1;
+        return;
+    }
+    if (keysym == XKB_KEY_Home) {
+        tb_move_home(tb, 0);
+        ui->ensure_cursor = 1;
+        app->dirty = 1;
+        return;
+    }
+    if (keysym == XKB_KEY_End) {
+        tb_move_end(tb, 0);
+        ui->ensure_cursor = 1;
+        app->dirty = 1;
+        return;
+    }
+    if (keysym == XKB_KEY_Page_Up) {
+        tb_move_page(tb, -1, 0, editor_visible_lines(app));
+        ui->ensure_cursor = 1;
+        app->dirty = 1;
+        return;
+    }
+    if (keysym == XKB_KEY_Page_Down) {
+        tb_move_page(tb, 1, 0, editor_visible_lines(app));
+        ui->ensure_cursor = 1;
+        app->dirty = 1;
+        return;
+    }
+    if (keysym == XKB_KEY_BackSpace) {
+        tb_backspace(tb);
+        app_text_changed(app);
+        return;
+    }
+    if (keysym == XKB_KEY_Delete) {
+        tb_delete(tb);
+        app_text_changed(app);
+        return;
+    }
+    if (keysym == XKB_KEY_Return || keysym == XKB_KEY_KP_Enter) {
+        tb_insert(tb, "\n", 1);
+        app_text_changed(app);
+        return;
+    }
+    if (keysym == XKB_KEY_Tab) {
+        tb_insert(tb, "\t", 1);
+        app_text_changed(app);
+        return;
+    }
+    if (text && text[0] && !(mods & (WL_MOD_ALT | WL_MOD_SUPER))) {
+        unsigned char c0 = (unsigned char)text[0];
+        if (c0 >= 0x20 && c0 != 0x7F) {
+            tb_insert(tb, text, strlen(text));
+            app_text_changed(app);
+        }
+    }
+}
+
+static void handle_visual_key(App *app, uint32_t keysym, const char *text, uint32_t mods)
+{
+    Ui *ui = app->ui;
+    TextBuffer *tb = &app->text;
+    (void)text;
+    (void)mods;
+
+    if (ui->pending_op) {
+        if (ui->pending_op == 'g' && keysym == XKB_KEY_g) {
+            int n = take_count(ui);
+            ui->pending_op = 0;
+            goto_line(app, n > 1 ? (size_t)(n - 1) : 0, 1);
+            return;
+        }
+        ui->pending_op = 0;
+        ui->count = 0;
+        return;
+    }
+    if (keysym >= XKB_KEY_0 && keysym <= XKB_KEY_9 && keysym != XKB_KEY_0) {
+        ui->count = ui->count * 10 + (int)(keysym - XKB_KEY_0);
+        return;
+    }
+    if (keysym == XKB_KEY_0 && ui->count > 0) {
+        ui->count *= 10;
+        return;
+    }
+
+    switch (keysym) {
+    case XKB_KEY_Escape:
+    case XKB_KEY_v:
+        exit_visual(app);
+        return;
+    case XKB_KEY_h:
+        move_h(app, take_count(ui), 1);
+        return;
+    case XKB_KEY_l:
+        move_l(app, take_count(ui), 1);
+        return;
+    case XKB_KEY_j:
+        move_vert(app, 1, take_count(ui), 1);
+        return;
+    case XKB_KEY_k:
+        move_vert(app, -1, take_count(ui), 1);
+        return;
+    case XKB_KEY_w:
+        move_word_fwd(app, take_count(ui), 1);
+        return;
+    case XKB_KEY_b:
+        move_word_bwd(app, take_count(ui), 1);
+        return;
+    case XKB_KEY_e:
+        move_word_end(app, take_count(ui), 1);
+        return;
+    case XKB_KEY_0: {
+        int n = take_count(ui);
+        (void)n;
+        set_cursor_abs(app, tb_line_start(tb, tb->cursor), 1);
+        return;
+    }
+    case XKB_KEY_asciicircum: {
+        int n = take_count(ui);
+        (void)n;
+        size_t ls = tb_line_start(tb, tb->cursor);
+        size_t le = tb_line_end(tb, ls);
+        set_cursor_abs(app, first_nonblank(tb, ls, le), 1);
+        return;
+    }
+    case XKB_KEY_dollar: {
+        int n = take_count(ui);
+        (void)n;
+        size_t ls = tb_line_start(tb, tb->cursor);
+        size_t le = tb_line_end(tb, ls);
+        size_t pos = le > ls ? tb_prev_char(tb->data ? tb->data : "", le) : ls;
+        set_cursor_abs(app, pos, 1);
+        return;
+    }
+    case XKB_KEY_g:
+        ui->pending_op = 'g';
+        return;
+    case XKB_KEY_G: {
+        int n = ui->count > 0 ? take_count(ui) : 0;
+        size_t target = n > 0 ? (size_t)(n - 1) : vim_last_line(tb);
+        goto_line(app, target, 1);
+        return;
+    }
+    case XKB_KEY_y: {
+        take_count(ui);
+        size_t s = 0, e = 0;
+        if (active_selection(app, &s, &e)) {
+            const char *base = tb->data ? tb->data : "";
+            set_yank(app, base + s, e - s, 0);
+            tb->cursor = s;
+        }
+        exit_visual(app);
+        ui->ensure_cursor = 1;
+        return;
+    }
+    case XKB_KEY_d:
+    case XKB_KEY_x: {
+        take_count(ui);
+        size_t s = 0, e = 0;
+        int had = active_selection(app, &s, &e);
+        if (had) {
+            const char *base = tb->data ? tb->data : "";
+            set_yank(app, base + s, e - s, 0);
+            tb->anchor = s;
+            tb->cursor = e;
+            tb_delete(tb);
+            tb->anchor = tb->cursor;
+        }
+        exit_visual(app);
+        if (had)
+            app_text_changed(app);
+        return;
+    }
+    case XKB_KEY_c: {
+        take_count(ui);
+        size_t s = 0, e = 0;
+        int had = active_selection(app, &s, &e);
+        if (had) {
+            const char *base = tb->data ? tb->data : "";
+            set_yank(app, base + s, e - s, 0);
+            tb->anchor = s;
+            tb->cursor = e;
+            tb_delete(tb);
+            tb->anchor = tb->cursor;
+        }
+        exit_visual(app);
+        if (had)
+            app_text_changed(app);
+        enter_insert(app);
+        return;
+    }
+    case XKB_KEY_p: {
+        take_count(ui);
+        if (ui->yank) {
+            size_t s = 0, e = 0;
+            if (active_selection(app, &s, &e)) {
+                tb->anchor = s;
+                tb->cursor = e;
+                tb_delete(tb);
+                tb->anchor = tb->cursor;
+            }
+            exit_visual(app);
+            paste_register(app, 0);
+        }
+        return;
+    }
+    default:
+        ui->count = 0;
+        return;
+    }
+}
+
+static void handle_normal_key(App *app, uint32_t keysym, const char *text, uint32_t mods)
+{
+    Ui *ui = app->ui;
+    TextBuffer *tb = &app->text;
+    (void)text;
+    (void)mods;
+
+    if (ui->pending_op) {
+        char op = ui->pending_op;
+        ui->pending_op = 0;
+        if (op == 'g') {
+            if (keysym == XKB_KEY_g) {
+                int n = ui->count > 0 ? take_count(ui) : 0;
+                goto_line(app, n > 0 ? (size_t)(n - 1) : 0, 0);
+            } else {
+                ui->count = 0;
+            }
+            return;
+        }
+        if (op == 'd') {
+            int count = take_count(ui);
+            if (keysym == XKB_KEY_d) {
+                delete_lines(app, count);
+            } else if (keysym == XKB_KEY_w) {
+                size_t start = tb->cursor;
+                size_t end = start;
+                for (int i = 0; i < count; i++)
+                    end = word_forward(tb, end);
+                if (end > start) {
+                    size_t n = end - start;
+                    const char *base = tb->data ? tb->data : "";
+                    set_yank(app, base + start, n, 0);
+                    tb->anchor = start;
+                    tb->cursor = end;
+                    tb_delete(tb);
+                    tb->anchor = tb->cursor;
+                    app_text_changed(app);
+                }
+            } else if (keysym == XKB_KEY_dollar) {
+                size_t start = tb->cursor;
+                size_t end = tb_line_end(tb, start);
+                if (end > start) {
+                    size_t n = end - start;
+                    const char *base = tb->data ? tb->data : "";
+                    set_yank(app, base + start, n, 0);
+                    tb->anchor = start;
+                    tb->cursor = end;
+                    tb_delete(tb);
+                    tb->anchor = tb->cursor;
+                    app_text_changed(app);
+                }
+            }
+            return;
+        }
+        if (op == 'y') {
+            int count = take_count(ui);
+            if (keysym == XKB_KEY_y)
+                yank_lines(app, count);
+            return;
+        }
+        ui->count = 0;
+        return;
+    }
+
+    if (keysym >= XKB_KEY_1 && keysym <= XKB_KEY_9) {
+        ui->count = ui->count * 10 + (int)(keysym - XKB_KEY_0);
+        return;
+    }
+    if (keysym == XKB_KEY_0) {
+        if (ui->count > 0) {
+            ui->count *= 10;
+            return;
+        }
+        set_cursor_abs(app, tb_line_start(tb, tb->cursor), 0);
+        return;
+    }
+
+    switch (keysym) {
+    case XKB_KEY_colon:
+        ui->mode = MODE_COMMAND;
+        ui->cmd_len = 0;
+        ui->cmd[0] = '\0';
+        ui->pending_op = 0;
+        ui->count = 0;
+        clear_message(app);
+        app->dirty = 1;
+        return;
+    case XKB_KEY_Escape:
+        ui->pending_op = 0;
+        ui->count = 0;
+        tb->anchor = tb->cursor;
+        app->dirty = 1;
+        return;
+    case XKB_KEY_space:
+        take_count(ui);
+        app_toggle_pause(app);
+        return;
+    case XKB_KEY_less:
+        take_count(ui);
+        app_prev(app);
+        return;
+    case XKB_KEY_greater:
+        take_count(ui);
+        app_next(app);
+        return;
+    case XKB_KEY_f: {
+        int n = take_count(ui);
+        app_seek_relative(app, (double)n);
+        return;
+    }
+    case XKB_KEY_b: {
+        int n = take_count(ui);
+        app_seek_relative(app, -(double)n);
+        return;
+    }
+    case XKB_KEY_h:
+        move_h(app, take_count(ui), 0);
+        return;
+    case XKB_KEY_l:
+        move_l(app, take_count(ui), 0);
+        return;
+    case XKB_KEY_j:
+        move_vert(app, 1, take_count(ui), 0);
+        return;
+    case XKB_KEY_k:
+        move_vert(app, -1, take_count(ui), 0);
+        return;
+    case XKB_KEY_w:
+    case XKB_KEY_W:
+        move_word_fwd(app, take_count(ui), 0);
+        return;
+    case XKB_KEY_B:
+        move_word_bwd(app, take_count(ui), 0);
+        return;
+    case XKB_KEY_e:
+    case XKB_KEY_E:
+        move_word_end(app, take_count(ui), 0);
+        return;
+    case XKB_KEY_asciicircum: {
+        take_count(ui);
+        size_t ls = tb_line_start(tb, tb->cursor);
+        size_t le = tb_line_end(tb, ls);
+        set_cursor_abs(app, first_nonblank(tb, ls, le), 0);
+        return;
+    }
+    case XKB_KEY_dollar: {
+        take_count(ui);
+        size_t ls = tb_line_start(tb, tb->cursor);
+        size_t le = tb_line_end(tb, ls);
+        size_t pos = le > ls ? tb_prev_char(tb->data ? tb->data : "", le) : ls;
+        set_cursor_abs(app, pos, 0);
+        return;
+    }
+    case XKB_KEY_g:
+        ui->pending_op = 'g';
+        return;
+    case XKB_KEY_G: {
+        int n = ui->count > 0 ? take_count(ui) : 0;
+        size_t target = n > 0 ? (size_t)(n - 1) : vim_last_line(tb);
+        goto_line(app, target, 0);
+        return;
+    }
+    case XKB_KEY_i:
+        take_count(ui);
+        enter_insert(app);
+        return;
+    case XKB_KEY_a: {
+        take_count(ui);
+        size_t le = tb_line_end(tb, tb->cursor);
+        if (tb->cursor < le)
+            tb->cursor = tb_next_char(tb->data ? tb->data : "", tb->len, tb->cursor);
+        tb->anchor = tb->cursor;
+        enter_insert(app);
+        return;
+    }
+    case XKB_KEY_I: {
+        take_count(ui);
+        size_t ls = tb_line_start(tb, tb->cursor);
+        size_t le = tb_line_end(tb, ls);
+        tb->cursor = first_nonblank(tb, ls, le);
+        tb->anchor = tb->cursor;
+        enter_insert(app);
+        return;
+    }
+    case XKB_KEY_A: {
+        take_count(ui);
+        tb->cursor = tb_line_end(tb, tb->cursor);
+        tb->anchor = tb->cursor;
+        enter_insert(app);
+        return;
+    }
+    case XKB_KEY_o:
+        take_count(ui);
+        open_line(app, 1);
+        return;
+    case XKB_KEY_O:
+        take_count(ui);
+        open_line(app, 0);
+        return;
+    case XKB_KEY_v:
+    case XKB_KEY_V: {
+        take_count(ui);
+        ui->mode = MODE_VISUAL;
+        if (keysym == XKB_KEY_V) {
+            size_t ls = tb_line_start(tb, tb->cursor);
+            size_t le = tb_line_end(tb, ls);
+            tb->anchor = ls;
+            tb->cursor = le;
+        } else {
+            tb->anchor = tb->cursor;
+        }
+        tb->goal_set = 0;
+        ui->ensure_cursor = 1;
+        app->dirty = 1;
+        return;
+    }
+    case XKB_KEY_x: {
+        take_count(ui);
+        size_t le = tb_line_end(tb, tb->cursor);
+        if (tb->cursor < le) {
+            size_t nx = tb_next_char(tb->data ? tb->data : "", tb->len, tb->cursor);
+            const char *base = tb->data ? tb->data : "";
+            set_yank(app, base + tb->cursor, nx - tb->cursor, 0);
+            tb->anchor = tb->cursor;
+            tb->cursor = nx;
+            tb_delete(tb);
+            tb->anchor = tb->cursor;
+            size_t nle = tb_line_end(tb, tb->cursor);
+            if (tb->cursor > nle)
+                tb->cursor = nle;
+            tb->anchor = tb->cursor;
+            ui->ensure_cursor = 1;
+            app_text_changed(app);
+        }
+        return;
+    }
+    case XKB_KEY_X: {
+        take_count(ui);
+        size_t ls = tb_line_start(tb, tb->cursor);
+        if (tb->cursor > ls) {
+            size_t pv = tb_prev_char(tb->data ? tb->data : "", tb->cursor);
+            const char *base = tb->data ? tb->data : "";
+            set_yank(app, base + pv, tb->cursor - pv, 0);
+            tb->anchor = pv;
+            tb->cursor = tb->cursor;
+            tb_delete(tb);
+            tb->anchor = tb->cursor;
+            ui->ensure_cursor = 1;
+            app_text_changed(app);
+        }
+        return;
+    }
+    case XKB_KEY_D: {
+        take_count(ui);
+        size_t end = tb_line_end(tb, tb->cursor);
+        if (end > tb->cursor) {
+            size_t n = end - tb->cursor;
+            const char *base = tb->data ? tb->data : "";
+            set_yank(app, base + tb->cursor, n, 0);
+            tb->anchor = tb->cursor;
+            tb->cursor = end;
+            tb_delete(tb);
+            tb->anchor = tb->cursor;
+            ui->ensure_cursor = 1;
+            app_text_changed(app);
+        }
+        return;
+    }
+    case XKB_KEY_d:
+        ui->pending_op = 'd';
+        return;
+    case XKB_KEY_y:
+        ui->pending_op = 'y';
+        return;
+    case XKB_KEY_p:
+        take_count(ui);
+        paste_register(app, 0);
+        return;
+    case XKB_KEY_P:
+        take_count(ui);
+        paste_register(app, 1);
+        return;
+    case XKB_KEY_u:
+        take_count(ui);
+        if (tb_undo(tb)) {
+            app_text_changed(app);
+            ui->ensure_cursor = 1;
+        }
+        return;
+    default:
+        ui->count = 0;
+        return;
+    }
+}
+
+void ui_handle_key(App *app, uint32_t keysym, const char *text, uint32_t mods, int pressed)
+{
+    Ui *ui = app->ui;
+    if (!ui || !pressed)
+        return;
+    TextBuffer *tb = &app->text;
+    int ctrl = (mods & WL_MOD_CTRL) != 0;
+    int alt = (mods & WL_MOD_ALT) != 0;
+
+    if (alt && !ctrl) {
+        if (keysym == XKB_KEY_Left) {
+            app_seek_relative(app, -5.0);
+            return;
+        }
+        if (keysym == XKB_KEY_Right) {
+            app_seek_relative(app, 5.0);
+            return;
+        }
+        if (keysym == XKB_KEY_Up) {
+            player_set_volume(app->player, player_volume(app->player) + 0.05);
+            app->dirty = 1;
+            return;
+        }
+        if (keysym == XKB_KEY_Down) {
+            player_set_volume(app->player, player_volume(app->player) - 0.05);
+            app->dirty = 1;
+            return;
+        }
+    }
+
+    if (ui->mode == MODE_COMMAND) {
+        handle_command_key(app, keysym, text, mods, ctrl);
+        return;
+    }
+
+    if (ctrl) {
+        switch (keysym) {
+        case XKB_KEY_bracketleft:
+            if (ui->mode == MODE_INSERT)
+                leave_insert(app);
+            else if (ui->mode == MODE_VISUAL)
+                exit_visual(app);
+            else
+                ui->mode = MODE_NORMAL;
+            return;
+        case XKB_KEY_c:
+        case XKB_KEY_C:
+            if (!copy_or_cut_selection(app, 0) && ui->mode == MODE_INSERT)
+                leave_insert(app);
+            return;
+        case XKB_KEY_x:
+        case XKB_KEY_X:
+            copy_or_cut_selection(app, 1);
+            return;
+        case XKB_KEY_v:
+        case XKB_KEY_V:
+            wl_window_paste(app->window);
+            return;
+        case XKB_KEY_a:
+        case XKB_KEY_A:
+            tb_select_all(tb);
+            ui->ensure_cursor = 1;
+            app->dirty = 1;
+            return;
+        case XKB_KEY_s:
+        case XKB_KEY_S:
+            if (app_save(app) == 0)
+                set_message(app, 0, "\"%s\" written",
+                            app->source_path ? app->source_path : "playlist.m3u");
+            else
+                set_message(app, 1, "E212: Can't open file for writing");
+            return;
+        case XKB_KEY_p:
+        case XKB_KEY_P:
+            app_toggle_pause(app);
+            return;
+        case XKB_KEY_q:
+        case XKB_KEY_Q:
+            app->running = 0;
+            return;
+        case XKB_KEY_r:
+        case XKB_KEY_R:
+            if (ui->mode == MODE_NORMAL && tb_redo(tb)) {
+                app_text_changed(app);
+                ui->ensure_cursor = 1;
+            }
+            return;
+        case XKB_KEY_Return:
+        case XKB_KEY_KP_Enter:
+            app_play_selected(app);
+            return;
+        default:
+            return;
+        }
+    }
+
+    if (ui->mode == MODE_INSERT)
+        handle_insert_key(app, keysym, text, mods);
+    else if (ui->mode == MODE_VISUAL)
+        handle_visual_key(app, keysym, text, mods);
+    else
+        handle_normal_key(app, keysym, text, mods);
+}

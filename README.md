@@ -1,0 +1,97 @@
+# ulisten
+
+Minimal music player for M3U playlists: C, raw Wayland with software rendering
+(wl_shm + Cairo/Pango), libmpv audio, MPRIS control, base16 YAML themes, and a
+vim-style playlist text editor.
+
+## Build
+
+With Nix flakes (flake-parts):
+
+```sh
+nix build              # -> ./result/bin/ulisten
+nix run . -- --help
+nix develop            # dev shell with make, pkg-config and all deps
+nix flake check        # builds the package and runs the unit tests
+```
+
+A legacy `shell.nix` is also available:
+
+```sh
+nix-shell --run 'make -j4'
+nix-shell --run 'make test'
+```
+
+Elsewhere install the pkg-config deps: `wayland-client`, `xkbcommon`,
+`cairo`, `pangocairo`, `mpv`, `yaml-0.1`, `dbus-1`, plus `wayland-scanner` and
+`wayland-protocols`, then run `make`. `make install PREFIX=~/.local` installs
+the binary and example themes.
+
+## Usage
+
+```sh
+./build/ulisten [--theme FILE] [PLAYLIST.m3u]
+```
+
+M3U is the source of truth: all track/stream metadata (title, artist, duration,
+stream headers) comes from the playlist text. Drag and drop `.m3u` files (or
+M3U text) onto the window, or paste M3U text with `Ctrl+V`. Stream entries
+support `#EXTINF` (including quoted attributes), `#EXTVLCOPT` user-agent /
+referrer, `#EXTHTTP` JSON headers, and `URL|Header=value&...` suffixes.
+
+Playback is gapless: mpv owns the full playlist with `gapless-audio=yes` and
+`prefetch-playlist=yes`, so both local files and HTTP audio streams (e.g.
+Subsonic/Navidrome `format=raw` URLs) prefetch the next entry while the current
+one is playing and transition without an app-level gap. Manual track changes
+(`<`/`>`, `:next`, etc.) still depend on stream response time.
+
+### Editor modes
+
+Ultra-flat UI, no rounded corners, gradients, or decorative spacing. The
+editor uses vim modal editing and starts in NORMAL mode:
+
+- **NORMAL**: `h j k l`, `w B e` (`W`/`E` aliases), `0 ^ $`, `gg G`, counts
+  (`3j`), `i a I A o O`, `v V`, `y yy`, `d dd dw D`, `p P`, `x X`, `u`,
+  `Ctrl+R`, `:` commands. Playback: `Space` play/pause, `<`/`>` prev/next
+  track, `f`/`b` seek forward/backward by 1s (counts work: `5f` = +5s,
+  `5b` = -5s), `Ctrl+Enter` play entry at cursor.
+- **INSERT**: type text; `Esc` returns to NORMAL.
+- **VISUAL**: move to extend selection; `y` yank, `d`/`x` delete, `c` change,
+  `p` replace, `Esc`/`v` exit.
+- **COMMAND** (`:`): `:w`, `:w FILE`, `:q`, `:q!`, `:wq`, `:x`,
+  `:e FILE`, `:e! FILE`, `:N` (goto line), `:$`. `:q` refuses when there are
+  unsaved changes; `:w` with no filename writes `playlist.m3u`.
+  Playback ex commands: `:play`, `:pause`, `:playpause`/`:toggle`, `:stop`,
+  `:next`/`:n`, `:prev`/`:previous`, `:playline` (entry at cursor),
+  `:seek +5` / `:seek -5` / `:seek 12.5` (seconds), and
+  `:volume 50` / `:volume +5` / `:volume -5` / `:volume` (query). Error
+  messages stay in the top bar for 6 seconds; success messages for 2 seconds.
+
+Global shortcuts: `f`/`b` seek ±1s in NORMAL (ncmpcpp binds; `5f`/`5b` =
+±5s), `Ctrl+V` paste (works in every mode), `Ctrl+C`/`Ctrl+X` copy/cut
+selection, `Ctrl+A` select all, `Ctrl+Enter` play entry at cursor, `Ctrl+P`
+play/pause, `Ctrl+S` save, `Ctrl+Q` quit, `Alt+Left/Right` seek ±5s,
+`Alt+Up/Down` volume. Mouse: click `prev`/`play`/`next`, click/drag in text,
+wheel scroll.
+
+### Themes
+
+Base16 YAML schemes (`palette` with `base00`..`base0F`, optional `scheme` or
+`name`, and `author`). The built-in default is **Gruvbox Material Dark, Medium**
+(from tinted-theming, also in `themes/gruvbox-material-dark-medium.yaml`).
+Load another with `--theme FILE`, `ULISTEN_THEME=FILE`, or place it at
+`~/.config/ulisten/theme.yaml`. More examples in `themes/`.
+
+Roles: base00 background, base01 top bar/playing line, base02 selection and
+dividers, base03 comments/dim text/mode label, base05 editor/status text,
+base08 errors, base0B playing indicator, base0D buttons and cursor.
+
+### MPRIS
+
+Controls are exposed on the session bus as `org.mpris.MediaPlayer2.ulisten`
+(`org.mpris.MediaPlayer2` and `.Player`), e.g.
+`playerctl -p ulisten play`, `playerctl -p ulisten metadata`,
+`playerctl -p ulisten next`.
+
+Environment: `ULISTEN_AO` overrides the mpv audio output (e.g. `null` for
+headless/no sound), `ULISTEN_THEME` sets the theme file.

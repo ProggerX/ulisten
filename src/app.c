@@ -1,0 +1,883 @@
+#include "app.h"
+
+#include <errno.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "mpris.h"
+#include "player.h"
+#include "ui.h"
+#include "wayland.h"
+
+static char *xstrdup0(const char *s)
+{
+    char *p = strdup(s ? s : "");
+    if (!p)
+        abort();
+    return p;
+}
+
+static char *read_file(const char *path, size_t *out_len)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return NULL;
+    size_t cap = 8192;
+    size_t len = 0;
+    char *buf = malloc(cap);
+    if (!buf)
+        abort();
+    for (;;) {
+        if (len + 4096 + 1 > cap) {
+            cap *= 2;
+            char *n = realloc(buf, cap);
+            if (!n)
+                abort();
+            buf = n;
+        }
+        size_t n = fread(buf + len, 1, cap - len - 1, fp);
+        len += n;
+        if (n == 0) {
+            if (ferror(fp)) {
+                int e = errno;
+                fclose(fp);
+                free(buf);
+                errno = e;
+                return NULL;
+            }
+            break;
+        }
+    }
+    fclose(fp);
+    buf[len] = '\0';
+    if (out_len)
+        *out_len = len;
+    return buf;
+}
+
+static void load_theme(App *app, const char *theme_path)
+{
+    const char *path = theme_path;
+    char *alloc = NULL;
+    if (!path) {
+        const char *env = getenv("ULISTEN_THEME");
+        if (env && env[0])
+            path = env;
+    }
+    if (!path) {
+        const char *xdg = getenv("XDG_CONFIG_HOME");
+        const char *home = getenv("HOME");
+        if (xdg && xdg[0]) {
+            if (asprintf(&alloc, "%s/ulisten/theme.yaml", xdg) < 0)
+                alloc = NULL;
+        } else if (home && home[0]) {
+            if (asprintf(&alloc, "%s/.config/ulisten/theme.yaml", home) < 0)
+                alloc = NULL;
+        }
+        if (alloc && access(alloc, R_OK) != 0) {
+            free(alloc);
+            alloc = NULL;
+        }
+        path = alloc;
+    }
+    if (path) {
+        char *err = NULL;
+        if (theme_load_yaml(&app->theme, path, &err) != 0) {
+            fprintf(stderr, "ulisten: theme %s: %s\n", path,
+                    err ? err : "failed to load");
+            free(err);
+        }
+    }
+    free(alloc);
+}
+
+static void cb_player_change(void *ud)
+{
+    App *a = ud;
+    if (a->player && player_state(a->player) == PLAYER_STOPPED) {
+        if (a->current_url) {
+            free(a->current_url);
+            a->current_url = NULL;
+        }
+        a->current_index = -1;
+    }
+    a->dirty = 1;
+}
+
+static int64_t app_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void cb_player_track(void *ud, int index, const char *url)
+{
+    App *a = ud;
+    if (!a->playlist || a->playlist->count == 0)
+        return;
+    int found = -1;
+    if (url && url[0]) {
+        if (index >= 0 && (size_t)index < a->playlist->count &&
+            strcmp(a->playlist->entries[index].url, url) == 0) {
+            found = index;
+        } else {
+            for (size_t i = 0; i < a->playlist->count; i++) {
+                if (strcmp(a->playlist->entries[i].url, url) == 0) {
+                    found = (int)i;
+                    break;
+                }
+            }
+        }
+    }
+    if (found < 0) {
+        if (index < 0 || (size_t)index >= a->playlist->count)
+            return;
+        found = index;
+    }
+    a->current_index = found;
+    free(a->current_url);
+    a->current_url = xstrdup0(a->playlist->entries[found].url);
+    a->dirty = 1;
+}
+
+static void cb_key(void *ud, uint32_t keysym, const char *utf8, uint32_t mods, int pressed)
+{
+    ui_handle_key(ud, keysym, utf8, mods, pressed);
+}
+
+static void cb_pointer_motion(void *ud, double x, double y)
+{
+    ui_handle_pointer_motion(ud, x, y);
+}
+
+static void cb_pointer_button(void *ud, uint32_t button, int pressed, double x, double y)
+{
+    ui_handle_pointer_button(ud, button, pressed, x, y);
+}
+
+static void cb_pointer_axis(void *ud, double dx, double dy)
+{
+    ui_handle_pointer_axis(ud, dx, dy);
+}
+
+static void cb_drop_data(void *ud, const char *mime, const char *data, size_t len)
+{
+    app_drop_data(ud, mime, data, len);
+}
+
+static void cb_paste_data(void *ud, const char *mime, const char *data, size_t len)
+{
+    app_paste_data(ud, mime, data, len);
+}
+
+static void cb_resize(void *ud, int width, int height)
+{
+    (void)width;
+    (void)height;
+    App *a = ud;
+    a->dirty = 1;
+}
+
+static void cb_close(void *ud)
+{
+    App *a = ud;
+    a->running = 0;
+}
+
+static void cb_redraw(void *ud)
+{
+    App *a = ud;
+    a->dirty = 1;
+}
+
+static void mpris_op_next(void *ud) { app_next(ud); }
+static void mpris_op_previous(void *ud) { app_prev(ud); }
+static void mpris_op_pause(void *ud) { app_pause(ud); }
+static void mpris_op_play_pause(void *ud) { app_toggle_pause(ud); }
+static void mpris_op_stop(void *ud) { app_stop(ud); }
+static void mpris_op_play(void *ud) { app_play(ud); }
+static void mpris_op_seek(void *ud, int64_t offset_us)
+{
+    app_seek_relative(ud, (double)offset_us / 1e6);
+}
+static void mpris_op_set_position(void *ud, int64_t position_us)
+{
+    app_seek_absolute(ud, (double)position_us / 1e6);
+}
+static void mpris_op_open_uri(void *ud, const char *uri)
+{
+    app_open_uri(ud, uri);
+}
+static void mpris_op_set_volume(void *ud, double volume)
+{
+    App *a = ud;
+    player_set_volume(a->player, volume);
+    a->dirty = 1;
+}
+static void mpris_op_quit(void *ud)
+{
+    App *a = ud;
+    a->running = 0;
+}
+
+static void mpris_op_get_state(void *ud, MprisState *st)
+{
+    App *a = ud;
+    PlayerState ps = player_state(a->player);
+    st->playback_status = ps == PLAYER_PLAYING ? "Playing"
+                         : ps == PLAYER_PAUSED ? "Paused"
+                                               : "Stopped";
+    int count = a->playlist ? (int)a->playlist->count : 0;
+    int has_track = a->current_index >= 0 && a->current_index < count &&
+                    ps != PLAYER_STOPPED && a->playlist;
+    st->has_track = has_track;
+    if (has_track) {
+        M3uEntry *e = &a->playlist->entries[a->current_index];
+        st->track_id = a->current_index + 1;
+        st->title = e->name ? e->name : e->title;
+        st->artist = e->artist;
+        st->url = e->url;
+        double dur = e->duration > 0 ? e->duration : player_duration(a->player);
+        st->duration_us = dur > 0 ? (int64_t)(dur * 1e6) : -1;
+        double pos = player_position(a->player);
+        st->position_us = pos > 0 ? (int64_t)(pos * 1e6) : 0;
+    } else {
+        st->track_id = 0;
+        st->duration_us = -1;
+        st->position_us = 0;
+    }
+    st->volume = player_volume(a->player);
+    st->can_play = count > 0;
+    st->can_pause = ps != PLAYER_STOPPED;
+    st->can_go_next = count > 0;
+    st->can_go_previous = count > 0;
+    st->can_seek = ps != PLAYER_STOPPED;
+}
+
+int app_init(App *app, const char *theme_path)
+{
+    memset(app, 0, sizeof(*app));
+    tb_init(&app->text);
+    theme_default(&app->theme);
+    load_theme(app, theme_path);
+    app->current_index = -1;
+    app->playlist = m3u_parse("", 0);
+    app->dirty = 1;
+
+    PlayerCallbacks pcb = {
+        .userdata = app,
+        .on_change = cb_player_change,
+        .on_track = cb_player_track,
+    };
+    app->player = player_new(&pcb);
+    if (!app->player) {
+        fprintf(stderr, "ulisten: failed to initialize mpv\n");
+        app_free(app);
+        return -1;
+    }
+
+    MprisOps mops = {
+        .userdata = app,
+        .next = mpris_op_next,
+        .previous = mpris_op_previous,
+        .pause = mpris_op_pause,
+        .play_pause = mpris_op_play_pause,
+        .stop = mpris_op_stop,
+        .play = mpris_op_play,
+        .seek = mpris_op_seek,
+        .set_position = mpris_op_set_position,
+        .open_uri = mpris_op_open_uri,
+        .set_volume = mpris_op_set_volume,
+        .quit = mpris_op_quit,
+        .get_state = mpris_op_get_state,
+    };
+    app->mpris = mpris_new(&mops);
+
+    WlCallbacks wcb = {
+        .userdata = app,
+        .on_key = cb_key,
+        .on_pointer_motion = cb_pointer_motion,
+        .on_pointer_button = cb_pointer_button,
+        .on_pointer_axis = cb_pointer_axis,
+        .on_drop_data = cb_drop_data,
+        .on_paste_data = cb_paste_data,
+        .on_resize = cb_resize,
+        .on_close = cb_close,
+        .on_redraw = cb_redraw,
+    };
+    app->window = wl_window_new(&wcb);
+    if (!app->window) {
+        app_free(app);
+        return -1;
+    }
+
+    app->ui = ui_new(app);
+    if (!app->ui) {
+        app_free(app);
+        return -1;
+    }
+    app->running = 1;
+    return 0;
+}
+
+void app_free(App *app)
+{
+    if (!app)
+        return;
+    ui_free(app->ui);
+    app->ui = NULL;
+    if (app->window) {
+        wl_window_free(app->window);
+        app->window = NULL;
+    }
+    if (app->player) {
+        player_free(app->player);
+        app->player = NULL;
+    }
+    if (app->mpris) {
+        mpris_free(app->mpris);
+        app->mpris = NULL;
+    }
+    m3u_free(app->playlist);
+    app->playlist = NULL;
+    free(app->current_url);
+    app->current_url = NULL;
+    free(app->source_path);
+    app->source_path = NULL;
+    tb_free(&app->text);
+    theme_free(&app->theme);
+}
+
+static void app_sync_player_tracks(App *app)
+{
+    app->player_tracks_dirty = 0;
+    if (!app->player)
+        return;
+    M3uPlaylist *pl = app->playlist;
+    size_t count = pl ? pl->count : 0;
+    PlayerTrack *tracks = calloc(count ? count : 1, sizeof(*tracks));
+    if (!tracks)
+        abort();
+    for (size_t i = 0; i < count; i++) {
+        tracks[i].url = pl->entries[i].url;
+        tracks[i].http_headers = pl->entries[i].http_headers;
+    }
+    player_set_playlist(app->player, tracks, count);
+    free(tracks);
+}
+
+static void app_flush_player_tracks(App *app)
+{
+    if (app->player_tracks_dirty)
+        app_sync_player_tracks(app);
+}
+
+static void app_sync_player_if_due(App *app)
+{
+    if (!app->player_tracks_dirty)
+        return;
+    if (app_now_ms() - app->tracks_dirty_at_ms < 150)
+        return;
+    app_sync_player_tracks(app);
+}
+
+void app_text_changed(App *app)
+{
+    M3uPlaylist *newpl = m3u_parse(app->text.data, app->text.len);
+    int found = -1;
+    if (app->current_url) {
+        if (app->current_index >= 0 &&
+            (size_t)app->current_index < newpl->count &&
+            strcmp(newpl->entries[app->current_index].url, app->current_url) == 0) {
+            found = app->current_index;
+        } else {
+            for (size_t i = 0; i < newpl->count; i++) {
+                if (strcmp(newpl->entries[i].url, app->current_url) == 0) {
+                    found = (int)i;
+                    break;
+                }
+            }
+        }
+    }
+    m3u_free(app->playlist);
+    app->playlist = newpl;
+    if (app->current_url && found < 0)
+        app_stop(app);
+    else if (app->current_url)
+        app->current_index = found;
+    else
+        app->current_index = -1;
+
+    app->player_tracks_dirty = 1;
+    app->tracks_dirty_at_ms = app_now_ms();
+    app->modified = 1;
+    app->dirty = 1;
+    ui_ensure_cursor(app);
+}
+
+void app_load_text(App *app, const char *text, size_t len, const char *source_path)
+{
+    if (app->current_url || player_state(app->player) != PLAYER_STOPPED)
+        app_stop(app);
+    tb_set(&app->text, text, len);
+    free(app->source_path);
+    app->source_path = source_path ? xstrdup0(source_path) : NULL;
+    app->current_index = -1;
+    app_text_changed(app);
+    app->modified = 0;
+    ui_reset_view(app);
+}
+
+void app_new_file(App *app, const char *path)
+{
+    app_load_text(app, "", 0, path);
+}
+
+int app_load_file(App *app, const char *path)
+{
+    if (!path || !path[0])
+        return -1;
+    errno = 0;
+    size_t len = 0;
+    char *data = read_file(path, &len);
+    if (!data) {
+        fprintf(stderr, "ulisten: cannot read %s: %s\n", path, strerror(errno));
+        return -1;
+    }
+    app_load_text(app, data, len, path);
+    free(data);
+    return 0;
+}
+
+void app_play_index(App *app, int index)
+{
+    if (!app->playlist || index < 0 || (size_t)index >= app->playlist->count)
+        return;
+    app_flush_player_tracks(app);
+    M3uEntry *e = &app->playlist->entries[index];
+    free(app->current_url);
+    app->current_url = xstrdup0(e->url);
+    app->current_index = index;
+    if (player_play_index(app->player, (size_t)index) != 0) {
+        free(app->current_url);
+        app->current_url = NULL;
+        app->current_index = -1;
+    }
+    app->dirty = 1;
+    mpris_update(app->mpris);
+}
+
+void app_play_selected(App *app)
+{
+    if (!app->playlist || app->playlist->count == 0)
+        return;
+    size_t cursor_line = tb_line_of_offset(&app->text, app->text.cursor);
+    int chosen = -1;
+    for (size_t i = 0; i < app->playlist->count; i++) {
+        if ((size_t)app->playlist->entries[i].line >= cursor_line) {
+            chosen = (int)i;
+            break;
+        }
+    }
+    if (chosen < 0)
+        chosen = (int)app->playlist->count - 1;
+    app_play_index(app, chosen);
+}
+
+void app_play(App *app)
+{
+    PlayerState ps = player_state(app->player);
+    if (ps == PLAYER_STOPPED) {
+        if (!app->playlist || app->playlist->count == 0)
+            return;
+        int idx = (app->current_index >= 0 &&
+                   (size_t)app->current_index < app->playlist->count)
+                      ? app->current_index
+                      : 0;
+        app_play_index(app, idx);
+    } else {
+        app_flush_player_tracks(app);
+        player_set_pause(app->player, 0);
+        app->dirty = 1;
+    }
+    mpris_update(app->mpris);
+}
+
+void app_pause(App *app)
+{
+    app_flush_player_tracks(app);
+    if (player_state(app->player) == PLAYER_PLAYING)
+        player_set_pause(app->player, 1);
+    app->dirty = 1;
+    mpris_update(app->mpris);
+}
+
+void app_toggle_pause(App *app)
+{
+    if (player_state(app->player) == PLAYER_STOPPED)
+        app_play(app);
+    else {
+        app_flush_player_tracks(app);
+        player_toggle_pause(app->player);
+        app->dirty = 1;
+        mpris_update(app->mpris);
+    }
+}
+
+void app_stop(App *app)
+{
+    if (app->player)
+        player_stop(app->player);
+    free(app->current_url);
+    app->current_url = NULL;
+    app->current_index = -1;
+    app->dirty = 1;
+    mpris_update(app->mpris);
+}
+
+void app_next(App *app)
+{
+    if (!app->playlist || app->playlist->count == 0)
+        return;
+    int count = (int)app->playlist->count;
+    int idx = app->current_index;
+    int next = idx < 0 ? 0 : idx + 1;
+    if (next >= count)
+        next = 0;
+    app_play_index(app, next);
+}
+
+void app_prev(App *app)
+{
+    if (!app->playlist || app->playlist->count == 0)
+        return;
+    int count = (int)app->playlist->count;
+    int idx = app->current_index;
+    int prev = idx <= 0 ? (idx == 0 ? count - 1 : 0) : idx - 1;
+    app_play_index(app, prev);
+}
+
+void app_seek_relative(App *app, double seconds)
+{
+    PlayerState ps = player_state(app->player);
+    if (ps == PLAYER_STOPPED)
+        return;
+    double pos = player_position(app->player);
+    double target = pos + seconds;
+    if (target < 0)
+        target = 0;
+    double dur = player_duration(app->player);
+    if (dur > 0 && target > dur)
+        target = dur;
+    player_seek_relative(app->player, seconds);
+    mpris_emit_seeked(app->mpris, (int64_t)(target * 1e6));
+    app->dirty = 1;
+}
+
+void app_seek_absolute(App *app, double seconds)
+{
+    if (player_state(app->player) == PLAYER_STOPPED)
+        return;
+    if (seconds < 0)
+        seconds = 0;
+    double dur = player_duration(app->player);
+    if (dur > 0 && seconds > dur)
+        seconds = dur;
+    player_seek_absolute(app->player, seconds);
+    mpris_emit_seeked(app->mpris, (int64_t)(seconds * 1e6));
+    app->dirty = 1;
+}
+
+int app_save_to(App *app, const char *path)
+{
+    if (!path || !path[0])
+        path = app->source_path;
+    if (!path || !path[0])
+        path = "playlist.m3u";
+    char *target = xstrdup0(path);
+    FILE *fp = fopen(target, "wb");
+    if (!fp) {
+        fprintf(stderr, "ulisten: cannot save %s: %s\n", target, strerror(errno));
+        free(target);
+        return -1;
+    }
+    size_t written = app->text.len ? fwrite(app->text.data, 1, app->text.len, fp) : 0;
+    int bad = written != app->text.len || fflush(fp) != 0 || ferror(fp);
+    if (fclose(fp) != 0)
+        bad = 1;
+    if (bad) {
+        fprintf(stderr, "ulisten: failed writing %s\n", target);
+        free(target);
+        return -1;
+    }
+    free(app->source_path);
+    app->source_path = target;
+    app->modified = 0;
+    return 0;
+}
+
+int app_save(App *app)
+{
+    return app_save_to(app, NULL);
+}
+
+void app_open_uri(App *app, const char *uri)
+{
+    if (!uri || !uri[0])
+        return;
+    size_t ulen = strlen(uri);
+    if (app->text.len > 0 && app->text.data[app->text.len - 1] != '\n')
+        tb_insert(&app->text, "\n", 1);
+    tb_insert(&app->text, uri, ulen);
+    tb_insert(&app->text, "\n", 1);
+    app_text_changed(app);
+    app_play_index(app, (int)app->playlist->count - 1);
+}
+
+static char *uri_to_path(const char *uri, size_t len)
+{
+    while (len > 0 && (uri[len - 1] == '\r' || uri[len - 1] == ' ')) {
+        len--;
+    }
+    if (len == 0)
+        return NULL;
+    if (len >= 7 && strncasecmp(uri, "file://", 7) == 0) {
+        const char *host = uri + 7;
+        size_t rest = len - 7;
+        const char *slash = memchr(host, '/', rest);
+        if (!slash)
+            return NULL;
+        size_t host_len = (size_t)(slash - host);
+        if (host_len > 0 && !(host_len == 9 && strncasecmp(host, "localhost", 9) == 0))
+            return NULL;
+        size_t plen = (size_t)((uri + len) - slash);
+        char *out = malloc(plen + 1);
+        if (!out)
+            abort();
+        size_t o = 0;
+        for (size_t i = 0; i < plen; i++) {
+            if (slash[i] == '%' && i + 2 < plen) {
+                int h1 = slash[i + 1], h2 = slash[i + 2];
+                int a = h1 >= '0' && h1 <= '9' ? h1 - '0'
+                      : h1 >= 'a' && h1 <= 'f' ? h1 - 'a' + 10
+                      : h1 >= 'A' && h1 <= 'F' ? h1 - 'A' + 10 : -1;
+                int b = h2 >= '0' && h2 <= '9' ? h2 - '0'
+                      : h2 >= 'a' && h2 <= 'f' ? h2 - 'a' + 10
+                      : h2 >= 'A' && h2 <= 'F' ? h2 - 'A' + 10 : -1;
+                if (a >= 0 && b >= 0) {
+                    out[o++] = (char)((a << 4) | b);
+                    i += 2;
+                    continue;
+                }
+            }
+            out[o++] = slash[i];
+        }
+        out[o] = '\0';
+        return out;
+    }
+    if (uri[0] == '/') {
+        char *out = malloc(len + 1);
+        if (!out)
+            abort();
+        memcpy(out, uri, len);
+        out[len] = '\0';
+        return out;
+    }
+    return NULL;
+}
+
+static int has_m3u_ext(const char *path)
+{
+    size_t n = strlen(path);
+    if (n >= 4 && strcasecmp(path + n - 4, ".m3u") == 0)
+        return 1;
+    if (n >= 5 && strcasecmp(path + n - 5, ".m3u8") == 0)
+        return 1;
+    return 0;
+}
+
+/* Returns 1 if any m3u files were loaded. */
+static int process_uri_list(App *app, const char *data, size_t len)
+{
+    char *combined = NULL;
+    size_t combined_len = 0, combined_cap = 0;
+    char *single_path = NULL;
+    int count = 0;
+
+    size_t pos = 0;
+    while (pos < len) {
+        size_t start = pos;
+        while (pos < len && data[pos] != '\n')
+            pos++;
+        size_t end = pos;
+        if (pos < len)
+            pos++;
+        while (start < end && (data[start] == ' ' || data[start] == '\r'))
+            start++;
+        while (end > start && (data[end - 1] == '\r' || data[end - 1] == ' '))
+            end--;
+        if (start == end || data[start] == '#')
+            continue;
+        char *uri = malloc(end - start + 1);
+        if (!uri)
+            abort();
+        memcpy(uri, data + start, end - start);
+        uri[end - start] = '\0';
+        char *path = uri_to_path(uri, end - start);
+        free(uri);
+        if (!path)
+            continue;
+        if (!has_m3u_ext(path)) {
+            free(path);
+            continue;
+        }
+        size_t flen = 0;
+        char *content = read_file(path, &flen);
+        if (!content) {
+            fprintf(stderr, "ulisten: cannot read %s: %s\n", path, strerror(errno));
+            free(path);
+            continue;
+        }
+        if (combined_len + flen + 2 > combined_cap) {
+            size_t need = combined_len + flen + 2;
+            size_t ncap = combined_cap ? combined_cap : 4096;
+            while (ncap < need)
+                ncap *= 2;
+            char *n = realloc(combined, ncap);
+            if (!n)
+                abort();
+            combined = n;
+            combined_cap = ncap;
+        }
+        if (combined_len > 0 && combined[combined_len - 1] != '\n')
+            combined[combined_len++] = '\n';
+        memcpy(combined + combined_len, content, flen);
+        combined_len += flen;
+        combined[combined_len] = '\0';
+        free(content);
+        count++;
+        if (count == 1)
+            single_path = path;
+        else {
+            free(single_path);
+            single_path = NULL;
+            free(path);
+        }
+    }
+
+    if (count > 0) {
+        app_load_text(app, combined ? combined : "", combined_len, single_path);
+    }
+    free(combined);
+    free(single_path);
+    return count > 0;
+}
+
+static int mime_is_playlist(const char *mime)
+{
+    return strcasecmp(mime, "audio/x-mpegurl") == 0 ||
+           strcasecmp(mime, "audio/mpegurl") == 0 ||
+           strcasecmp(mime, "application/x-mpegurl") == 0 ||
+           strcasecmp(mime, "application/vnd.apple.mpegurl") == 0 ||
+           strcasecmp(mime, "text/x-mpegurl") == 0;
+}
+
+void app_drop_data(App *app, const char *mime, const char *data, size_t len)
+{
+    if (!mime || !data)
+        return;
+    if (strncasecmp(mime, "text/uri-list", 13) == 0) {
+        process_uri_list(app, data, len);
+        return;
+    }
+    if (strncasecmp(mime, "text/plain", 10) == 0 ||
+        strcasecmp(mime, "UTF8_STRING") == 0 || mime_is_playlist(mime)) {
+        app_load_text(app, data, len, NULL);
+    }
+}
+
+void app_paste_data(App *app, const char *mime, const char *data, size_t len)
+{
+    if (!mime || !data)
+        return;
+    if (strncasecmp(mime, "text/uri-list", 13) == 0) {
+        process_uri_list(app, data, len);
+        return;
+    }
+    tb_insert(&app->text, data, len);
+    app_text_changed(app);
+}
+
+int app_run(App *app)
+{
+    while (app->running) {
+        app_sync_player_if_due(app);
+        ui_tick(app);
+        mpris_update(app->mpris);
+        if (app->dirty) {
+            app->dirty = 0;
+            ui_draw(app);
+        }
+
+        int timeout = 100;
+        int wt = wl_window_next_timeout_ms(app->window);
+        if (wt >= 0 && wt < timeout)
+            timeout = wt;
+
+        if (wl_window_prepare_read(app->window) < 0)
+            break;
+
+        struct pollfd fds[4];
+        int nfds = 0;
+        int i_wl = nfds++;
+        fds[i_wl] = (struct pollfd){ .fd = wl_window_fd(app->window), .events = POLLIN };
+        int i_player = -1;
+        int pfd = player_fd(app->player);
+        if (pfd >= 0) {
+            i_player = nfds++;
+            fds[i_player] = (struct pollfd){ .fd = pfd, .events = POLLIN };
+        }
+        int mfd = mpris_fd(app->mpris);
+        if (mfd >= 0)
+            fds[nfds++] = (struct pollfd){ .fd = mfd, .events = POLLIN };
+        int i_paste = -1;
+        int paste_fd = wl_window_paste_fd(app->window);
+        if (paste_fd >= 0) {
+            i_paste = nfds++;
+            fds[i_paste] = (struct pollfd){ .fd = paste_fd, .events = POLLIN };
+        }
+
+        int pr = poll(fds, (nfds_t)nfds, timeout);
+        if (pr < 0) {
+            wl_window_cancel_read(app->window);
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+
+        if (fds[i_wl].revents & (POLLIN | POLLERR | POLLHUP)) {
+            if (wl_window_read_events(app->window) < 0)
+                break;
+        } else {
+            wl_window_cancel_read(app->window);
+        }
+
+        if (i_player >= 0 && (fds[i_player].revents & POLLIN))
+            player_poll(app->player);
+        if (i_paste >= 0 && (fds[i_paste].revents & (POLLIN | POLLHUP)))
+            wl_window_handle_paste_fd(app->window);
+        /* Drain pending bus work and flush replies/signals. */
+        mpris_dispatch(app->mpris);
+
+        wl_window_tick(app->window);
+        if (player_state(app->player) == PLAYER_PLAYING)
+            app->dirty = 1;
+    }
+    return 0;
+}

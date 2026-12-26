@@ -1,0 +1,80 @@
+CC ?= cc
+PKG_CONFIG ?= pkg-config
+WAYLAND_SCANNER ?= wayland-scanner
+
+PKGS = wayland-client xkbcommon cairo pangocairo mpv yaml-0.1 dbus-1
+
+CFLAGS ?= -O2 -g
+CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -D_GNU_SOURCE -Isrc -Ibuild/gen
+CFLAGS += $(shell $(PKG_CONFIG) --cflags $(PKGS))
+LDLIBS += $(shell $(PKG_CONFIG) --libs $(PKGS)) -lm
+
+BUILD := build
+OBJ := $(BUILD)/obj
+GEN := $(BUILD)/gen
+
+WAYLAND_PROTOCOLS_DIR := $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)
+XDG_SHELL_XML := $(WAYLAND_PROTOCOLS_DIR)/stable/xdg-shell/xdg-shell.xml
+XDG_SHELL_H := $(GEN)/xdg-shell-client-protocol.h
+XDG_SHELL_C := $(GEN)/xdg-shell-protocol.c
+
+APP_SRCS := src/main.c src/app.c src/m3u.c src/theme.c src/textbuf.c \
+            src/player.c src/mpris.c src/wayland.c src/ui.c
+APP_OBJS := $(patsubst src/%.c,$(OBJ)/%.o,$(APP_SRCS))
+OBJS := $(APP_OBJS) $(OBJ)/xdg-shell-protocol.o
+
+BIN := $(BUILD)/ulisten
+
+PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
+DATADIR ?= $(PREFIX)/share
+
+.PHONY: all test install clean
+
+all: $(BIN)
+
+install: $(BIN)
+	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/ulisten
+	install -d $(DESTDIR)$(DATADIR)/ulisten/themes
+	install -m644 themes/*.yaml $(DESTDIR)$(DATADIR)/ulisten/themes/
+
+$(BIN): $(OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
+
+$(OBJ)/%.o: src/%.c $(XDG_SHELL_H) | $(OBJ)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(GEN)/xdg-shell-client-protocol.h: $(XDG_SHELL_XML) | $(GEN)
+	$(WAYLAND_SCANNER) client-header $< $@
+
+$(XDG_SHELL_C): $(XDG_SHELL_XML) | $(GEN)
+	$(WAYLAND_SCANNER) private-code $< $@
+
+$(OBJ)/xdg-shell-protocol.o: $(XDG_SHELL_C)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(OBJ) $(GEN):
+	@mkdir -p $@
+
+TESTS := $(BUILD)/test_m3u $(BUILD)/test_textbuf $(BUILD)/test_theme
+
+$(BUILD)/test_m3u: tests/test_m3u.c src/m3u.c src/m3u.h | $(BUILD)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_m3u.c src/m3u.c $(LDLIBS)
+
+$(BUILD)/test_textbuf: tests/test_textbuf.c src/textbuf.c src/textbuf.h | $(BUILD)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_textbuf.c src/textbuf.c $(LDLIBS)
+
+$(BUILD)/test_theme: tests/test_theme.c src/theme.c src/theme.h | $(BUILD)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ tests/test_theme.c src/theme.c $(LDLIBS)
+
+test: $(TESTS)
+	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
+	@echo "all tests passed"
+
+$(BUILD):
+	@mkdir -p $@
+
+clean:
+	rm -rf $(BUILD)

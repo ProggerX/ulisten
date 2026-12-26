@@ -1,0 +1,62 @@
+#ifndef ULISTEN_APP_H
+#define ULISTEN_APP_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "m3u.h"
+#include "player.h"
+#include "textbuf.h"
+#include "theme.h"
+
+typedef struct Ui Ui;
+typedef struct WlWindow WlWindow;
+typedef struct Mpris Mpris;
+
+typedef struct App {
+    TextBuffer text;
+    M3uPlaylist *playlist;
+    int current_index;  /* index into playlist of loaded track, or -1 */
+    char *current_url;  /* URL currently loaded in mpv, or NULL */
+    char *source_path;  /* file path for Ctrl+S, or NULL */
+    Theme theme;
+
+    Player *player;
+    Mpris *mpris;
+    WlWindow *window;
+    Ui *ui;
+
+    int running;
+    int dirty;
+    int modified;
+    int player_tracks_dirty;
+    int64_t tracks_dirty_at_ms;
+} App;
+
+int app_init(App *app, const char *theme_path);
+void app_free(App *app);
+int app_run(App *app);
+
+void app_load_text(App *app, const char *text, size_t len, const char *source_path);
+int app_load_file(App *app, const char *path);
+void app_new_file(App *app, const char *path);
+void app_text_changed(App *app);
+
+void app_play_index(App *app, int index);
+void app_play_selected(App *app);
+void app_play(App *app);
+void app_pause(App *app);
+void app_toggle_pause(App *app);
+void app_stop(App *app);
+void app_next(App *app);
+void app_prev(App *app);
+void app_seek_relative(App *app, double seconds);
+void app_seek_absolute(App *app, double seconds);
+int app_save(App *app);
+int app_save_to(App *app, const char *path);
+void app_open_uri(App *app, const char *uri);
+
+void app_drop_data(App *app, const char *mime, const char *data, size_t len);
+void app_paste_data(App *app, const char *mime, const char *data, size_t len);
+
+#endif
