@@ -40,6 +40,14 @@ typedef struct App {
     int report_last_state;
     double report_last_pos;
     int64_t report_last_sent_ms;
+
+    unsigned char *cover_pixels;
+    int cover_w, cover_h;
+    int cover_attempts;
+    int64_t cover_next_try_ms;
+    char *cover_file_path;
+    char *cover_art_url;
+    unsigned cover_seq;
 } App;
 
 int app_init(App *app, const char *theme_path);

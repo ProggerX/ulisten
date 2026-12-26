@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include <cairo.h>
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -109,6 +110,81 @@ static int64_t app_now_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void app_cover_clear(App *app)
+{
+    free(app->cover_pixels);
+    app->cover_pixels = NULL;
+    app->cover_w = 0;
+    app->cover_h = 0;
+    if (app->cover_file_path) {
+        unlink(app->cover_file_path);
+        free(app->cover_file_path);
+        app->cover_file_path = NULL;
+    }
+    free(app->cover_art_url);
+    app->cover_art_url = NULL;
+    app->cover_attempts = 0;
+    app->cover_next_try_ms = 0;
+}
+
+static void app_set_cover(App *app, unsigned char *pixels, int w, int h)
+{
+    free(app->cover_pixels);
+    app->cover_pixels = pixels;
+    app->cover_w = w;
+    app->cover_h = h;
+    if (app->cover_file_path) {
+        unlink(app->cover_file_path);
+        free(app->cover_file_path);
+        app->cover_file_path = NULL;
+    }
+    free(app->cover_art_url);
+    app->cover_art_url = NULL;
+
+    const char *dir = getenv("XDG_RUNTIME_DIR");
+    if (!dir || !dir[0])
+        dir = "/tmp";
+    char *path = NULL;
+    if (asprintf(&path, "%s/ulisten-cover-%ld-%u.png", dir, (long)getpid(),
+                 ++app->cover_seq) > 0) {
+        cairo_surface_t *surf = cairo_image_surface_create_for_data(
+            pixels, CAIRO_FORMAT_RGB24, w, h, w * 4);
+        cairo_status_t st = cairo_surface_write_to_png(surf, path);
+        cairo_surface_destroy(surf);
+        if (st == CAIRO_STATUS_SUCCESS) {
+            app->cover_file_path = path;
+            if (asprintf(&app->cover_art_url, "file://%s", path) < 0)
+                app->cover_art_url = NULL;
+        } else {
+            unlink(path);
+            free(path);
+        }
+    }
+    app->cover_attempts = 1000;
+    app->dirty = 1;
+}
+
+static void app_cover_tick(App *app)
+{
+    if (!app->player || !app->current_url)
+        return;
+    if (player_state(app->player) == PLAYER_STOPPED)
+        return;
+    if (app->cover_pixels)
+        return;
+    if (app->cover_attempts >= 15)
+        return;
+    int64_t now = app_now_ms();
+    if (now < app->cover_next_try_ms)
+        return;
+    app->cover_attempts++;
+    app->cover_next_try_ms = now + 100;
+    unsigned char *pixels = NULL;
+    int w = 0, h = 0;
+    if (player_fetch_cover(app->player, &pixels, &w, &h) == 0)
+        app_set_cover(app, pixels, w, h);
 }
 
 static void app_report_send(App *app, const char *state, int state_code, double pos)
@@ -269,6 +345,7 @@ static void cb_player_change(void *ud)
         if (a->report_active)
             app_report_finish(a,
                               app_report_natural_position(a, a->report_last_pos));
+        app_cover_clear(a);
         if (a->current_url) {
             free(a->current_url);
             a->current_url = NULL;
@@ -304,6 +381,7 @@ static void cb_player_track(void *ud, int index, const char *url)
     }
     if (a->report_active)
         app_report_finish(a, app_report_natural_position(a, a->report_last_pos));
+    app_cover_clear(a);
     a->current_index = found;
     free(a->current_url);
     a->current_url = xstrdup0(a->playlist->entries[found].url);
@@ -426,6 +504,7 @@ static void mpris_op_get_state(void *ud, MprisState *st)
         st->title = e->name ? e->name : e->title;
         st->artist = e->artist;
         st->url = e->url;
+        st->art_url = a->cover_art_url;
         double dur = e->duration > 0 ? e->duration : player_duration(a->player);
         st->duration_us = dur > 0 ? (int64_t)(dur * 1e6) : -1;
         double pos = player_position(a->player);
@@ -515,6 +594,7 @@ void app_free(App *app)
 {
     if (!app)
         return;
+    app_cover_clear(app);
     if (app->report_active)
         app_report_finish(app,
                           app_report_stop_position(app, app->report_last_pos));
@@ -756,6 +836,7 @@ void app_toggle_pause(App *app)
 
 void app_stop(App *app)
 {
+    app_cover_clear(app);
     if (app->report_active) {
         double pos = player_position(app->player);
         if (!(pos > 0))
@@ -1051,6 +1132,7 @@ int app_run(App *app)
     while (app->running) {
         app_sync_player_if_due(app);
         app_report_tick(app);
+        app_cover_tick(app);
         ui_tick(app);
         mpris_update(app->mpris);
         if (app->dirty) {

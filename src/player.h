@@ -30,6 +30,10 @@ void player_free(Player *p);
 int player_fd(const Player *p);
 void player_poll(Player *p);
 
+/* Fetch the current video/album-art frame as a malloc'd BGRX (Cairo RGB24)
+ * image. Returns 0 on success, -1 if there is no embedded image. */
+int player_fetch_cover(Player *p, unsigned char **pixels, int *width, int *height);
+
 /* Replace the track list (mirrors mpv's internal playlist). While playing or
  * paused, the current entry keeps playing and the rest of the playlist is
  * updated around it. */

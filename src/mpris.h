@@ -19,6 +19,7 @@ typedef struct {
     const char *title;
     const char *artist;
     const char *url;
+    const char *art_url; /* file:// URI for cover art, or NULL */
     int64_t duration_us; /* -1 if unknown */
     int64_t position_us;
     double volume; /* 0..1 */

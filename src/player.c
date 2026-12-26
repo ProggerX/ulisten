@@ -259,8 +259,7 @@ Player *player_new(const PlayerCallbacks *callbacks)
     mpv_set_option_string(p->mpv, "terminal", "no");
     mpv_set_option_string(p->mpv, "msg-level", "all=warn");
     mpv_set_option_string(p->mpv, "vo", "null");
-    mpv_set_option_string(p->mpv, "vid", "no");
-    mpv_set_option_string(p->mpv, "audio-display", "no");
+    mpv_set_option_string(p->mpv, "audio-display", "embedded-first");
     mpv_set_option_string(p->mpv, "idle", "yes");
     mpv_set_option_string(p->mpv, "keep-open", "no");
     mpv_set_option_string(p->mpv, "force-window", "no");
@@ -431,6 +430,102 @@ int player_play_index(Player *p, size_t index)
     p->duration = -1.0;
     p->playlist_pos = (int)index;
     notify_change(p);
+    return 0;
+}
+
+static int cover_find_value(mpv_node_list *list, const char *key, mpv_node **out)
+{
+    for (int i = 0; i < list->num; i++) {
+        if (list->keys && list->keys[i] && strcmp(list->keys[i], key) == 0) {
+            *out = &list->values[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int player_fetch_cover(Player *p, unsigned char **pixels, int *width, int *height)
+{
+    if (!p || !p->valid || !pixels || !width || !height)
+        return -1;
+    *pixels = NULL;
+    *width = 0;
+    *height = 0;
+
+    mpv_node arg;
+    arg.format = MPV_FORMAT_STRING;
+    arg.u.string = (char *)"screenshot-raw";
+    mpv_node_list args = { .num = 1, .values = &arg, .keys = NULL };
+    mpv_node cmd;
+    cmd.format = MPV_FORMAT_NODE_ARRAY;
+    cmd.u.list = &args;
+    mpv_node result;
+    memset(&result, 0, sizeof(result));
+    int rc = mpv_command_node(p->mpv, &cmd, &result);
+    if (rc < 0 || result.format != MPV_FORMAT_NODE_MAP || !result.u.list) {
+        if (result.format != MPV_FORMAT_NONE)
+            mpv_free_node_contents(&result);
+        return -1;
+    }
+
+    mpv_node *nw = NULL, *nh = NULL, *ns = NULL, *nf = NULL, *nd = NULL;
+    cover_find_value(result.u.list, "w", &nw);
+    cover_find_value(result.u.list, "h", &nh);
+    cover_find_value(result.u.list, "stride", &ns);
+    cover_find_value(result.u.list, "format", &nf);
+    cover_find_value(result.u.list, "data", &nd);
+    if (!nw || !nh || !ns || !nf || !nd ||
+        nw->format != MPV_FORMAT_INT64 || nh->format != MPV_FORMAT_INT64 ||
+        ns->format != MPV_FORMAT_INT64 || nf->format != MPV_FORMAT_STRING ||
+        nd->format != MPV_FORMAT_BYTE_ARRAY || !nd->u.ba || !nd->u.ba->data) {
+        mpv_free_node_contents(&result);
+        return -1;
+    }
+    int w = (int)nw->u.int64;
+    int h = (int)nh->u.int64;
+    int src_stride = (int)ns->u.int64;
+    const char *fmt = nf->u.string;
+    const unsigned char *src = nd->u.ba->data;
+    size_t src_size = nd->u.ba->size;
+    if (w <= 0 || h <= 0 || src_stride < w * 4 ||
+        (size_t)src_stride * (size_t)h > src_size) {
+        mpv_free_node_contents(&result);
+        return -1;
+    }
+    int src_rgb = 0;
+    if (strcmp(fmt, "bgr0") == 0 || strcmp(fmt, "bgra") == 0) {
+        src_rgb = 0;
+    } else if (strcmp(fmt, "rgb0") == 0 || strcmp(fmt, "rgba") == 0) {
+        src_rgb = 1;
+    } else {
+        mpv_free_node_contents(&result);
+        return -1;
+    }
+
+    unsigned char *out = malloc((size_t)w * (size_t)h * 4);
+    if (!out)
+        abort();
+    for (int y = 0; y < h; y++) {
+        const unsigned char *row = src + (size_t)y * (size_t)src_stride;
+        unsigned char *dst = out + (size_t)y * (size_t)w * 4;
+        if (!src_rgb) {
+            memcpy(dst, row, (size_t)w * 4);
+            if (strcmp(fmt, "bgra") == 0)
+                for (int x = 0; x < w; x++)
+                    dst[x * 4 + 3] = 0xFF;
+        } else {
+            for (int x = 0; x < w; x++) {
+                dst[x * 4 + 0] = row[x * 4 + 2];
+                dst[x * 4 + 1] = row[x * 4 + 1];
+                dst[x * 4 + 2] = row[x * 4 + 0];
+                dst[x * 4 + 3] = 0xFF;
+            }
+        }
+    }
+    mpv_free_node_contents(&result);
+    *pixels = out;
+    *width = w;
+    *height = h;
     return 0;
 }
 

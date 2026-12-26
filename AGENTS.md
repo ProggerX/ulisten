@@ -57,6 +57,12 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   `URL|Header=value&...` suffixes. Entries keep 0-based source line numbers
   for current-line highlighting. Metadata is M3U-first; duration falls back to
   mpv only when `#EXTINF` duration is unknown.
+- Cover art: player enables mpv `audio-display=embedded-first` (`vo=null`, no
+  `vid=no`); `player_fetch_cover()` runs `screenshot-raw` and converts the
+  frame to BGRX. `app_cover_tick()` retries briefly after track start, writes
+  a PNG to `$XDG_RUNTIME_DIR` for MPRIS `mpris:artUrl`, and UI draws it flat
+  at alpha 0.5 in the bottom-right. Banner test: embedded covers still keep
+  `gapless-audio=yes` gapless.
 - `src/player.c`: libmpv owns the full playlist (`loadfile` entries with
   per-file node-map options for `user-agent`/`referrer`/`http-header-fields`;
   `playlist-play-index` for explicit selection). `gapless-audio=yes` and
@@ -102,7 +108,8 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   `Ctrl+V` paste stays global across modes so pasting M3Us is one step.
   `Space` toggles play/pause and `<` / `>` go previous/next track in NORMAL;
   `r` toggles repeat-playlist and `s`/`Y` toggles single-track repeat (shown
-  in the top-right indicator; `:repeat`/`:single [on|off|toggle]` too).
+  as colored `REPEAT`/`SINGLE` flags in the top-right header;
+  `:repeat`/`:single [on|off|toggle]` too).
   Playback repeat uses mpv `loop-playlist=inf` / `loop-file=inf` for gapless
   looping; single-loop reportPlayback restarts are detected by a time-pos
   wrap in `app_report_tick`. MPRIS `LoopStatus` is synced.

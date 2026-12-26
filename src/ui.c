@@ -439,20 +439,41 @@ void ui_draw(App *app)
     draw_button(cr, ui, play_label, "pause", &bx, &ui->btn_play);
     draw_button(cr, ui, "next", NULL, &bx, &ui->btn_next);
 
-    /* Right-aligned repeat/single + mode indicator. */
-    char indicator[128];
-    indicator[0] = '\0';
-    if (app->repeat)
-        strcat(indicator, "REPEAT ");
-    if (app->single)
-        strcat(indicator, "SINGLE ");
-    strcat(indicator, mode_name(ui));
-    layout_set_line(ui, indicator, strlen(indicator));
+    /* Right-aligned repeat/single flags + mode indicator. */
+    const char *mname = mode_name(ui);
+    layout_set_line(ui, mname, strlen(mname));
     int mw = 0, mh = 0;
     pango_layout_get_pixel_size(ui->layout, &mw, &mh);
-    double mode_x = width - ui->margin - mw;
+    int rw = 0, rh = 0, sgw = 0, sgh = 0;
+    if (app->repeat) {
+        layout_set_line(ui, "REPEAT", 6);
+        pango_layout_get_pixel_size(ui->layout, &rw, &rh);
+    }
+    if (app->single) {
+        layout_set_line(ui, "SINGLE", 6);
+        pango_layout_get_pixel_size(ui->layout, &sgw, &sgh);
+    }
+    double total_w = mw + (app->repeat ? rw + 6 : 0) +
+                     (app->single ? sgw + 6 : 0);
+    double mode_x = width - ui->margin - total_w;
+    double ix = mode_x;
+    if (app->repeat) {
+        layout_set_line(ui, "REPEAT", 6);
+        set_color(cr, t->base[13]);
+        cairo_move_to(cr, ix, (ui->bar_h - rh) / 2.0);
+        pango_cairo_show_layout(cr, ui->layout);
+        ix += rw + 6;
+    }
+    if (app->single) {
+        layout_set_line(ui, "SINGLE", 6);
+        set_color(cr, t->base[11]);
+        cairo_move_to(cr, ix, (ui->bar_h - sgh) / 2.0);
+        pango_cairo_show_layout(cr, ui->layout);
+        ix += sgw + 6;
+    }
+    layout_set_line(ui, mname, strlen(mname));
     set_color(cr, t->base[3]);
-    cairo_move_to(cr, mode_x, (ui->bar_h - mh) / 2.0);
+    cairo_move_to(cr, ix, (ui->bar_h - mh) / 2.0);
     pango_cairo_show_layout(cr, ui->layout);
 
     /* Status / command / message area. */
@@ -586,6 +607,37 @@ void ui_draw(App *app)
             }
             have_cursor = 1;
         }
+    }
+
+    if (app->cover_pixels && app->cover_w > 0 && app->cover_h > 0) {
+        int max_dim = height / 4;
+        if (max_dim > 192)
+            max_dim = 192;
+        if (max_dim < 64)
+            max_dim = 64;
+        int max_src = app->cover_w > app->cover_h ? app->cover_w : app->cover_h;
+        double scale = (double)max_dim / max_src;
+        double cw = app->cover_w * scale;
+        double ch = app->cover_h * scale;
+        double cx = width - ui->margin - cw;
+        double cy = height - ui->margin - ch;
+        if (cy < ui->bar_h)
+            cy = ui->bar_h;
+        cairo_surface_t *cs = cairo_image_surface_create_for_data(
+            app->cover_pixels, CAIRO_FORMAT_RGB24, app->cover_w,
+            app->cover_h, app->cover_w * 4);
+        if (cairo_surface_status(cs) == CAIRO_STATUS_SUCCESS) {
+            cairo_save(cr);
+            cairo_rectangle(cr, 0, ui->bar_h, width, height - ui->bar_h);
+            cairo_clip(cr);
+            cairo_translate(cr, cx, cy);
+            cairo_scale(cr, scale, scale);
+            cairo_set_source_surface(cr, cs, 0, 0);
+            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+            cairo_paint_with_alpha(cr, 0.5);
+            cairo_restore(cr);
+        }
+        cairo_surface_destroy(cs);
     }
 
     if (have_cursor && ui->mode != MODE_COMMAND) {

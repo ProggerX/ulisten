@@ -51,6 +51,13 @@ Subsonic/Navidrome `format=raw` URLs) prefetch the next entry while the current
 one is playing and transition without an app-level gap. Manual track changes
 (`<`/`>`, `:next`, etc.) still depend on stream response time.
 
+### Cover art
+
+Embedded cover art from local files or HTTP streams is decoded by mpv
+(`audio-display=embedded-first`) and shown as a flat, half-transparent image in
+the bottom-right corner of the player. It is also exported as a PNG in
+`$XDG_RUNTIME_DIR` and exposed to MPRIS clients as `mpris:artUrl`.
+
 ### OpenSubsonic playback reporting
 
 When a played URL path contains `/rest/stream`, ulisten reports playback state
@@ -81,8 +88,8 @@ editor uses vim modal editing and starts in NORMAL mode:
   track, `f`/`b` seek forward/backward by 1s (counts work: `5f` = +5s,
   `5b` = -5s), `r` toggle repeat-playlist, `s` (or `Y`) toggle single-track
   repeat, `Ctrl+Enter` play entry at cursor. Active repeat modes are shown
-  in the top-right indicator (`REPEAT`/`SINGLE`); MPRIS `LoopStatus`
-  (`None`/`Playlist`/`Track`) is kept in sync.
+  as colored `REPEAT` / `SINGLE` flags in the top-right header; MPRIS
+  `LoopStatus` (`None`/`Playlist`/`Track`) is kept in sync.
 - **INSERT**: type text; `Esc` returns to NORMAL.
 - **VISUAL**: move to extend selection; `y` yank, `d`/`x` delete, `c` change,
   `p` replace, `Esc`/`v` exit.

@@ -19,6 +19,7 @@ typedef struct {
     char *title;
     char *artist;
     char *url;
+    char *art_url;
     int64_t duration_us;
     bool can_play;
     bool can_pause;
@@ -59,6 +60,7 @@ static void cache_clear(Mpris *m)
     free(m->cache.title);
     free(m->cache.artist);
     free(m->cache.url);
+    free(m->cache.art_url);
     memset(&m->cache, 0, sizeof(m->cache));
 }
 
@@ -177,6 +179,8 @@ static void append_metadata(DBusMessageIter *var, const MprisState *st)
         }
         if (st->url)
             put_str(&arr, "xesam:url", st->url);
+        if (st->art_url && st->art_url[0])
+            put_str(&arr, "mpris:artUrl", st->art_url);
     }
     dbus_message_iter_close_container(var, &arr);
 }
@@ -736,7 +740,8 @@ void mpris_update(Mpris *m)
     int ch_loop = first || str_diff(st.loop_status, c->loop_status);
     int ch_meta = first || st.has_track != c->has_track || st.track_id != c->track_id ||
                   str_diff(st.title, c->title) || str_diff(st.artist, c->artist) ||
-                  str_diff(st.url, c->url) || st.duration_us != c->duration_us;
+                  str_diff(st.url, c->url) || str_diff(st.art_url, c->art_url) ||
+                  st.duration_us != c->duration_us;
     int ch_vol = first || st.volume != c->volume;
     int ch_caps = first || st.can_play != c->can_play || st.can_pause != c->can_pause ||
                   st.can_go_next != c->can_go_next ||
@@ -801,6 +806,8 @@ void mpris_update(Mpris *m)
         c->artist = st.artist ? xstrdup0(st.artist) : NULL;
         free(c->url);
         c->url = st.url ? xstrdup0(st.url) : NULL;
+        free(c->art_url);
+        c->art_url = st.art_url ? xstrdup0(st.art_url) : NULL;
         c->has_track = st.has_track;
         c->track_id = st.track_id;
         c->duration_us = st.duration_us;
