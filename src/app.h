@@ -6,6 +6,7 @@
 
 #include "m3u.h"
 #include "player.h"
+#include "scrobble.h"
 #include "textbuf.h"
 #include "theme.h"
 
@@ -31,8 +32,12 @@ typedef struct App {
     int modified;
     int player_tracks_dirty;
     int64_t tracks_dirty_at_ms;
-    char *scrobble_submit_url;
-    int scrobble_submitted;
+
+    PlaybackReport report;
+    int report_active;
+    int report_last_state;
+    double report_last_pos;
+    int64_t report_last_sent_ms;
 } App;
 
 int app_init(App *app, const char *theme_path);

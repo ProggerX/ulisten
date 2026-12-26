@@ -51,15 +51,24 @@ Subsonic/Navidrome `format=raw` URLs) prefetch the next entry while the current
 one is playing and transition without an app-level gap. Manual track changes
 (`<`/`>`, `:next`, etc.) still depend on stream response time.
 
-### OpenSubsonic scrobbling
+### OpenSubsonic playback reporting
 
-When a played URL path contains `/rest/stream`, ulisten derives the matching
-`/rest/scrobble` endpoint on the same host/base path, keeps the OpenSubsonic
-auth/query parameters (`u`, `t`, `s`, `v`, `c`, `f`, …), reuses the stream `id`,
-and drops stream-only parameters (`format`, `maxBitRate`, `timeOffset`, …).
-It sends `submission=false` (now playing) when a track starts, then
-`submission=true` after listening to half of the track (capped at 4 minutes).
-Requests are sent asynchronously with libcurl.
+When a played URL path contains `/rest/stream`, ulisten reports playback state
+to the OpenSubsonic `playbackReport` extension at `/rest/reportPlayback` on the
+same host/base path, preserving the auth/query parameters (`u`, `t`, `s`, `v`,
+`c`, `f`, …), reusing the stream `id` as `mediaId`, and dropping stream-only
+parameters (`format`, `maxBitRate`, `timeOffset`, …).
+
+It sends `state=starting` on track start, then `state=playing` with the current
+`positionMs`, `state=paused`/`playing` on pause/resume, `state=stopped` on
+stop/track end, seeks as immediate updates, and periodic `state=playing`
+updates every 5 seconds while playing (plus a paused heartbeat every 30s).
+Reports use `mediaType=song`, `playbackRate=1.0`, `ignoreScrobble=false` so the
+server handles now-playing and scrobble/playcount side effects from the correct
+timeline (the legacy `/rest/scrobble` endpoint is intentionally not used for
+live updates). Requests are queued in order and sent asynchronously with
+libcurl. A server supporting the OpenSubsonic `playbackReport` extension is
+required for this reporting.
 
 ### Editor modes
 

@@ -1,16 +1,25 @@
 #ifndef ULISTEN_SCROBBLE_H
 #define ULISTEN_SCROBBLE_H
 
-/* Initialize libcurl (call once before scrobble_send). */
-void scrobble_init(void);
+typedef struct {
+    char *base;     /* /rest/reportPlayback URL with original auth params */
+    char *media_id; /* raw URL-escaped id from the /rest/stream URL */
+} PlaybackReport;
 
-/* If stream_url is an OpenSubsonic /rest/stream URL with an id parameter,
- * build now-playing (submission=false) and scrobble (submission=true) URLs
- * using the same auth/query parameters. Returns 1 on success. */
-int scrobble_build_urls(const char *stream_url, char **now_playing_url,
-                        char **submit_url);
+/* Initialize libcurl once. */
+void playback_report_curl_init(void);
 
-/* Send a scrobble request asynchronously in a detached thread. */
-void scrobble_send(const char *url);
+/* Parse an OpenSubsonic /rest/stream URL. Returns 1 if the URL can be
+ * reported via reportPlayback. */
+int playback_report_parse(const char *stream_url, PlaybackReport *out);
+
+void playback_report_free(PlaybackReport *report);
+
+/* Build a reportPlayback URL for one report. Caller owns the result. */
+char *playback_report_make_url(const PlaybackReport *report, double position_sec,
+                               const char *state, int ignore_scrobble);
+
+/* Send a reportPlayback request asynchronously in a detached thread. */
+void playback_report_send(const char *url);
 
 #endif

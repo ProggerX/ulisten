@@ -63,12 +63,17 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   across edits by keeping the current mpv entry untouched and rebuilding the
   rest around it. Do not reintroduce manual EOF reloading. `ULISTEN_AO`
   overrides mpv `ao` (e.g. `null` for headless/no sound).
-- `src/scrobble.c`: OpenSubsonic scrobbling. Detects `/rest/stream` URLs,
-  rewrites the path to `/rest/scrobble` preserving auth/query params and `id`
-  (dropping stream-only params like `format`/`maxBitRate`), sends
-  `submission=false` on track start and `submission=true` after half the M3U
-  duration (capped at 240s) via detached libcurl threads. Never log URLs/tokens.
-  URL construction is covered by `tests/test_scrobble.c`.
+- `src/scrobble.c`: OpenSubsonic `playbackReport` support. Detects
+  `/rest/stream` URLs, builds `/rest/reportPlayback` preserving auth/query
+  params and reusing `id` as `mediaId` (dropping stream-only params like
+  `format`/`maxBitRate`). `src/app.c` drives the state loop: `starting` on track
+  start, `playing`/`paused` on state changes and seek, periodic `playing` every
+  5s (paused heartbeat 30s), and `stopped` on stop/track change/end, with
+  `ignoreScrobble=false` so the server handles scrobbles. Requests go through
+  one ordered queue drained by a detached libcurl worker thread (so state
+  ordering is preserved). This is OpenSubsonic `playbackReport`, not the legacy
+  `/rest/scrobble` live-update path. Never log URLs/tokens. URL construction is
+  covered by `tests/test_scrobble.c`.
 - `src/mpris.c`: libdbus MPRIS root + Player interfaces, Properties
   Get/GetAll/Set, Introspect, PropertiesChanged/Seeked; state comes from the
   app callback. Missing session bus or taken bus name disables MPRIS without

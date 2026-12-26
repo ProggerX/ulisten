@@ -97,60 +97,156 @@ static void load_theme(App *app, const char *theme_path)
     free(alloc);
 }
 
-static void app_scrobble_stop(App *app)
+enum {
+    REPORT_STATE_NONE = 0,
+    REPORT_STATE_STARTING,
+    REPORT_STATE_PLAYING,
+    REPORT_STATE_PAUSED,
+};
+
+static int64_t app_now_ms(void)
 {
-    free(app->scrobble_submit_url);
-    app->scrobble_submit_url = NULL;
-    app->scrobble_submitted = 0;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static void app_scrobble_start(App *app)
+static void app_report_send(App *app, const char *state, int state_code, double pos)
 {
-    app_scrobble_stop(app);
-    if (!app->playlist || app->current_index < 0 ||
-        (size_t)app->current_index >= app->playlist->count)
+    if (!app->report_active)
         return;
-    M3uEntry *e = &app->playlist->entries[app->current_index];
-    char *now_url = NULL, *submit_url = NULL;
-    if (!scrobble_build_urls(e->url, &now_url, &submit_url))
-        return;
-    if (now_url) {
-        scrobble_send(now_url);
-        free(now_url);
+    if (!(pos >= 0))
+        pos = 0;
+    char *url = playback_report_make_url(&app->report, pos, state, 0);
+    if (url) {
+        playback_report_send(url);
+        free(url);
     }
-    app->scrobble_submit_url = submit_url;
+    app->report_last_sent_ms = app_now_ms();
+    app->report_last_state = state_code;
+    app->report_last_pos = pos;
 }
 
-static void app_scrobble_tick(App *app)
+static void app_report_finish(App *app, double pos)
 {
-    if (!app->scrobble_submit_url || app->scrobble_submitted)
+    if (!app->report_active)
         return;
-    if (!app->player || player_state(app->player) != PLAYER_PLAYING)
-        return;
+    app_report_send(app, "stopped", REPORT_STATE_NONE, pos);
+    playback_report_free(&app->report);
+    app->report_active = 0;
+    app->report_last_state = REPORT_STATE_NONE;
+    app->report_last_pos = 0;
+    app->report_last_sent_ms = 0;
+}
+
+static void app_report_start(App *app)
+{
+    playback_report_free(&app->report);
+    app->report_active = 0;
+    app->report_last_state = REPORT_STATE_NONE;
+    app->report_last_pos = 0;
+    app->report_last_sent_ms = 0;
     if (!app->playlist || app->current_index < 0 ||
         (size_t)app->current_index >= app->playlist->count)
         return;
     M3uEntry *e = &app->playlist->entries[app->current_index];
-    double dur = e->duration > 0 ? e->duration : player_duration(app->player);
-    if (!(dur > 0))
-        dur = 240.0;
-    double threshold = dur * 0.5;
-    if (threshold > 240.0)
-        threshold = 240.0;
-    if (threshold < 1.0)
-        threshold = 1.0;
+    if (!playback_report_parse(e->url, &app->report))
+        return;
+    app->report_active = 1;
+    app_report_send(app, "starting", REPORT_STATE_STARTING, 0);
+}
+
+static double app_report_stop_position(App *app, double fallback)
+{
+    double pos = fallback;
+    if (!(pos >= 0))
+        pos = 0;
+    if (app->playlist && app->current_index >= 0 &&
+        (size_t)app->current_index < app->playlist->count) {
+        double dur = app->playlist->entries[app->current_index].duration;
+        if (dur <= 0)
+            dur = player_duration(app->player);
+        if (dur > 0 && pos >= dur * 0.8)
+            pos = dur;
+    }
+    return pos;
+}
+
+/* Natural track end: mpv has already reset time-pos for the next entry, so
+ * report the previous entry's duration (or last observed position). */
+static double app_report_natural_position(App *app, double fallback)
+{
+    double pos = fallback;
+    if (!(pos >= 0))
+        pos = 0;
+    if (app->playlist && app->current_index >= 0 &&
+        (size_t)app->current_index < app->playlist->count) {
+        double dur = app->playlist->entries[app->current_index].duration;
+        if (dur <= 0)
+            dur = player_duration(app->player);
+        if (dur > 0)
+            pos = dur;
+    }
+    return pos;
+}
+
+/* During gapless transitions mpv resets time-pos to 0 before FILE_LOADED is
+ * delivered; do not let that clobber the previous position. */
+static void app_report_note_pos(App *app, double pos)
+{
+    if (pos > 0 || app->report_last_pos <= 0)
+        app->report_last_pos = pos;
+}
+
+static void app_report_tick(App *app)
+{
+    if (!app->report_active || !app->player)
+        return;
+    PlayerState ps = player_state(app->player);
+    if (ps == PLAYER_STOPPED)
+        return;
     double pos = player_position(app->player);
-    if (pos >= threshold) {
-        app->scrobble_submitted = 1;
-        scrobble_send(app->scrobble_submit_url);
+    if (!(pos >= 0))
+        pos = 0;
+    int64_t now = app_now_ms();
+    if (ps == PLAYER_PLAYING) {
+        if (app->report_last_state == REPORT_STATE_STARTING ||
+            app->report_last_state == REPORT_STATE_PAUSED) {
+            app_report_send(app, "playing", REPORT_STATE_PLAYING, pos);
+        } else if (now - app->report_last_sent_ms >= 5000) {
+            app_report_send(app, "playing", REPORT_STATE_PLAYING, pos);
+        } else {
+            app_report_note_pos(app, pos);
+        }
+    } else if (ps == PLAYER_PAUSED) {
+        if (app->report_last_state != REPORT_STATE_PAUSED) {
+            app_report_send(app, "paused", REPORT_STATE_PAUSED, pos);
+        } else {
+            app_report_note_pos(app, pos);
+            if (now - app->report_last_sent_ms >= 30000)
+                app_report_send(app, "paused", REPORT_STATE_PAUSED, pos);
+        }
     }
+}
+
+static void app_report_after_seek(App *app, double target_sec)
+{
+    if (!app->report_active)
+        return;
+    PlayerState ps = player_state(app->player);
+    if (ps == PLAYER_PLAYING)
+        app_report_send(app, "playing", REPORT_STATE_PLAYING, target_sec);
+    else if (ps == PLAYER_PAUSED)
+        app_report_send(app, "paused", REPORT_STATE_PAUSED, target_sec);
 }
 
 static void cb_player_change(void *ud)
 {
     App *a = ud;
     if (a->player && player_state(a->player) == PLAYER_STOPPED) {
-        app_scrobble_stop(a);
+        if (a->report_active)
+            app_report_finish(a,
+                              app_report_natural_position(a, a->report_last_pos));
         if (a->current_url) {
             free(a->current_url);
             a->current_url = NULL;
@@ -158,13 +254,6 @@ static void cb_player_change(void *ud)
         a->current_index = -1;
     }
     a->dirty = 1;
-}
-
-static int64_t app_now_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
 static void cb_player_track(void *ud, int index, const char *url)
@@ -191,10 +280,12 @@ static void cb_player_track(void *ud, int index, const char *url)
             return;
         found = index;
     }
+    if (a->report_active)
+        app_report_finish(a, app_report_natural_position(a, a->report_last_pos));
     a->current_index = found;
     free(a->current_url);
     a->current_url = xstrdup0(a->playlist->entries[found].url);
-    app_scrobble_start(a);
+    app_report_start(a);
     a->dirty = 1;
 }
 
@@ -315,7 +406,7 @@ static void mpris_op_get_state(void *ud, MprisState *st)
 int app_init(App *app, const char *theme_path)
 {
     memset(app, 0, sizeof(*app));
-    scrobble_init();
+    playback_report_curl_init();
     tb_init(&app->text);
     theme_default(&app->theme);
     load_theme(app, theme_path);
@@ -383,6 +474,10 @@ void app_free(App *app)
 {
     if (!app)
         return;
+    if (app->report_active)
+        app_report_finish(app,
+                          app_report_stop_position(app, app->report_last_pos));
+    playback_report_free(&app->report);
     ui_free(app->ui);
     app->ui = NULL;
     if (app->window) {
@@ -403,7 +498,6 @@ void app_free(App *app)
     app->current_url = NULL;
     free(app->source_path);
     app->source_path = NULL;
-    app_scrobble_stop(app);
     tb_free(&app->text);
     theme_free(&app->theme);
 }
@@ -514,6 +608,12 @@ void app_play_index(App *app, int index)
     if (!app->playlist || index < 0 || (size_t)index >= app->playlist->count)
         return;
     app_flush_player_tracks(app);
+    if (app->report_active) {
+        double pos = player_position(app->player);
+        if (!(pos > 0))
+            pos = app->report_last_pos;
+        app_report_finish(app, app_report_stop_position(app, pos));
+    }
     M3uEntry *e = &app->playlist->entries[index];
     free(app->current_url);
     app->current_url = xstrdup0(e->url);
@@ -586,9 +686,14 @@ void app_toggle_pause(App *app)
 
 void app_stop(App *app)
 {
+    if (app->report_active) {
+        double pos = player_position(app->player);
+        if (!(pos > 0))
+            pos = app->report_last_pos;
+        app_report_finish(app, app_report_stop_position(app, pos));
+    }
     if (app->player)
         player_stop(app->player);
-    app_scrobble_stop(app);
     free(app->current_url);
     app->current_url = NULL;
     app->current_index = -1;
@@ -632,6 +737,7 @@ void app_seek_relative(App *app, double seconds)
         target = dur;
     player_seek_relative(app->player, seconds);
     mpris_emit_seeked(app->mpris, (int64_t)(target * 1e6));
+    app_report_after_seek(app, target);
     app->dirty = 1;
 }
 
@@ -646,6 +752,7 @@ void app_seek_absolute(App *app, double seconds)
         seconds = dur;
     player_seek_absolute(app->player, seconds);
     mpris_emit_seeked(app->mpris, (int64_t)(seconds * 1e6));
+    app_report_after_seek(app, seconds);
     app->dirty = 1;
 }
 
@@ -873,7 +980,7 @@ int app_run(App *app)
 {
     while (app->running) {
         app_sync_player_if_due(app);
-        app_scrobble_tick(app);
+        app_report_tick(app);
         ui_tick(app);
         mpris_update(app->mpris);
         if (app->dirty) {
