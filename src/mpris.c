@@ -13,6 +13,7 @@
 typedef struct {
     int valid;
     char *status;
+    char *loop_status;
     bool has_track;
     int64_t track_id;
     char *title;
@@ -54,6 +55,7 @@ static int str_diff(const char *a, const char *b)
 static void cache_clear(Mpris *m)
 {
     free(m->cache.status);
+    free(m->cache.loop_status);
     free(m->cache.title);
     free(m->cache.artist);
     free(m->cache.url);
@@ -64,12 +66,15 @@ static void get_state(Mpris *m, MprisState *st)
 {
     memset(st, 0, sizeof(*st));
     st->playback_status = "Stopped";
+    st->loop_status = "None";
     st->duration_us = -1;
     st->volume = 1.0;
     if (m->ops.get_state)
         m->ops.get_state(m->ops.userdata, st);
     if (!st->playback_status)
         st->playback_status = "Stopped";
+    if (!st->loop_status)
+        st->loop_status = "None";
 }
 
 static void track_id_path(int64_t id, char *buf, size_t n)
@@ -254,7 +259,7 @@ static void append_prop_value(DBusMessageIter *var, const char *iface,
         const char *s = st->playback_status;
         dbus_message_iter_append_basic(var, DBUS_TYPE_STRING, &s);
     } else if (strcmp(prop, "LoopStatus") == 0) {
-        const char *s = "None";
+        const char *s = st->loop_status ? st->loop_status : "None";
         dbus_message_iter_append_basic(var, DBUS_TYPE_STRING, &s);
     } else if (strcmp(prop, "Rate") == 0 || strcmp(prop, "MinimumRate") == 0 ||
                strcmp(prop, "MaximumRate") == 0) {
@@ -464,8 +469,22 @@ static void handle_properties_set(Mpris *m, DBusMessage *msg)
         if (m->ops.set_volume)
             m->ops.set_volume(m->ops.userdata, v);
     } else if (strcmp(iface, MPRIS_PLAYER_IFACE) == 0 &&
-               (strcmp(prop, "LoopStatus") == 0 || strcmp(prop, "Rate") == 0 ||
-                strcmp(prop, "Shuffle") == 0)) {
+               strcmp(prop, "LoopStatus") == 0) {
+        if (dbus_message_iter_get_arg_type(&var) != DBUS_TYPE_STRING) {
+            send_error(m, msg, DBUS_ERROR_INVALID_ARGS, "LoopStatus must be a string");
+            return;
+        }
+        const char *s = NULL;
+        dbus_message_iter_get_basic(&var, &s);
+        if (!s || (strcmp(s, "None") != 0 && strcmp(s, "Track") != 0 &&
+                   strcmp(s, "Playlist") != 0)) {
+            send_error(m, msg, DBUS_ERROR_INVALID_ARGS, "Invalid LoopStatus");
+            return;
+        }
+        if (m->ops.set_loop_status)
+            m->ops.set_loop_status(m->ops.userdata, s);
+    } else if (strcmp(iface, MPRIS_PLAYER_IFACE) == 0 &&
+               (strcmp(prop, "Rate") == 0 || strcmp(prop, "Shuffle") == 0)) {
         /* Accepted for compatibility; defaults are fixed. */
     } else {
         const char *sig = prop_signature(iface, prop);
@@ -714,6 +733,7 @@ void mpris_update(Mpris *m)
     MprisCache *c = &m->cache;
     int first = !c->valid;
     int ch_status = first || str_diff(st.playback_status, c->status);
+    int ch_loop = first || str_diff(st.loop_status, c->loop_status);
     int ch_meta = first || st.has_track != c->has_track || st.track_id != c->track_id ||
                   str_diff(st.title, c->title) || str_diff(st.artist, c->artist) ||
                   str_diff(st.url, c->url) || st.duration_us != c->duration_us;
@@ -722,7 +742,7 @@ void mpris_update(Mpris *m)
                   st.can_go_next != c->can_go_next ||
                   st.can_go_previous != c->can_go_previous || st.can_seek != c->can_seek;
 
-    if (!ch_status && !ch_meta && !ch_vol && !ch_caps)
+    if (!ch_status && !ch_loop && !ch_meta && !ch_vol && !ch_caps)
         return;
 
     DBusMessage *sig = dbus_message_new_signal(MPRIS_PATH,
@@ -737,6 +757,8 @@ void mpris_update(Mpris *m)
     dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &dict);
     if (ch_status)
         put_str(&dict, "PlaybackStatus", st.playback_status);
+    if (ch_loop)
+        put_str(&dict, "LoopStatus", st.loop_status);
     if (ch_meta) {
         DBusMessageIter entry, var;
         const char *key = "Metadata";
@@ -767,6 +789,10 @@ void mpris_update(Mpris *m)
     if (ch_status) {
         free(c->status);
         c->status = xstrdup0(st.playback_status);
+    }
+    if (ch_loop) {
+        free(c->loop_status);
+        c->loop_status = xstrdup0(st.loop_status);
     }
     if (ch_meta) {
         free(c->title);

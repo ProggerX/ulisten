@@ -8,6 +8,7 @@ typedef struct Mpris Mpris;
 
 typedef struct {
     const char *playback_status; /* "Playing", "Paused", "Stopped" */
+    const char *loop_status;     /* "None", "Playlist", "Track" */
     bool can_play;
     bool can_pause;
     bool can_go_next;
@@ -35,6 +36,7 @@ typedef struct {
     void (*set_position)(void *ud, int64_t position_us);
     void (*open_uri)(void *ud, const char *uri);
     void (*set_volume)(void *ud, double volume);
+    void (*set_loop_status)(void *ud, const char *status);
     void (*quit)(void *ud);
     void (*get_state)(void *ud, MprisState *out);
 } MprisOps;

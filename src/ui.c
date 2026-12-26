@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -438,9 +439,15 @@ void ui_draw(App *app)
     draw_button(cr, ui, play_label, "pause", &bx, &ui->btn_play);
     draw_button(cr, ui, "next", NULL, &bx, &ui->btn_next);
 
-    /* Right-aligned mode indicator. */
-    const char *mname = mode_name(ui);
-    layout_set_line(ui, mname, strlen(mname));
+    /* Right-aligned repeat/single + mode indicator. */
+    char indicator[128];
+    indicator[0] = '\0';
+    if (app->repeat)
+        strcat(indicator, "REPEAT ");
+    if (app->single)
+        strcat(indicator, "SINGLE ");
+    strcat(indicator, mode_name(ui));
+    layout_set_line(ui, indicator, strlen(indicator));
     int mw = 0, mh = 0;
     pango_layout_get_pixel_size(ui->layout, &mw, &mh);
     double mode_x = width - ui->margin - mw;
@@ -1028,6 +1035,25 @@ static void strip_quotes(char *s)
     }
 }
 
+static int parse_toggle_arg(const char *arg, int current, int *out)
+{
+    if (!arg[0] || strcasecmp(arg, "toggle") == 0) {
+        *out = !current;
+        return 1;
+    }
+    if (strcasecmp(arg, "on") == 0 || strcasecmp(arg, "yes") == 0 ||
+        strcasecmp(arg, "true") == 0 || strcmp(arg, "1") == 0) {
+        *out = 1;
+        return 1;
+    }
+    if (strcasecmp(arg, "off") == 0 || strcasecmp(arg, "no") == 0 ||
+        strcasecmp(arg, "false") == 0 || strcmp(arg, "0") == 0) {
+        *out = 0;
+        return 1;
+    }
+    return 0;
+}
+
 static void execute_command(App *app)
 {
     Ui *ui = app->ui;
@@ -1187,6 +1213,26 @@ static void execute_command(App *app)
         app->dirty = 1;
         set_message(app, 0, "volume: %d%%",
                     (int)lround(player_volume(app->player) * 100.0));
+        return;
+    }
+    if (strcmp(cmd, "repeat") == 0) {
+        int v;
+        if (!parse_toggle_arg(arg, app->repeat, &v)) {
+            set_message(app, 1, "E474: Invalid argument");
+            return;
+        }
+        app_set_repeat(app, v);
+        set_message(app, 0, "repeat %s", v ? "on" : "off");
+        return;
+    }
+    if (strcmp(cmd, "single") == 0) {
+        int v;
+        if (!parse_toggle_arg(arg, app->single, &v)) {
+            set_message(app, 1, "E474: Invalid argument");
+            return;
+        }
+        app_set_single(app, v);
+        set_message(app, 0, "single %s", v ? "on" : "off");
         return;
     }
     if (all_digits) {
@@ -1698,6 +1744,15 @@ static void handle_normal_key(App *app, uint32_t keysym, const char *text, uint3
     case XKB_KEY_greater:
         take_count(ui);
         app_next(app);
+        return;
+    case XKB_KEY_r:
+        take_count(ui);
+        app_toggle_repeat(app);
+        return;
+    case XKB_KEY_s:
+    case XKB_KEY_Y:
+        take_count(ui);
+        app_toggle_single(app);
         return;
     case XKB_KEY_f: {
         int n = take_count(ui);

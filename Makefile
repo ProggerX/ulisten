@@ -5,7 +5,7 @@ WAYLAND_SCANNER ?= wayland-scanner
 PKGS = wayland-client xkbcommon cairo pangocairo mpv yaml-0.1 dbus-1 libcurl
 
 CFLAGS ?= -O2 -g
-CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -D_GNU_SOURCE -pthread -Isrc -Ibuild/gen
+CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -D_GNU_SOURCE -pthread -MMD -MP -Isrc -Ibuild/gen
 CFLAGS += $(shell $(PKG_CONFIG) --cflags $(PKGS))
 LDLIBS += $(shell $(PKG_CONFIG) --libs $(PKGS)) -lm -pthread
 
@@ -57,6 +57,8 @@ $(OBJ)/xdg-shell-protocol.o: $(XDG_SHELL_C)
 
 $(OBJ) $(GEN):
 	@mkdir -p $@
+
+-include $(APP_OBJS:.o=.d)
 
 TESTS := $(BUILD)/test_m3u $(BUILD)/test_textbuf $(BUILD)/test_theme \
          $(BUILD)/test_scrobble

@@ -41,6 +41,8 @@ int player_play_index(Player *p, size_t index);
 void player_set_pause(Player *p, int paused);
 void player_toggle_pause(Player *p);
 void player_stop(Player *p);
+/* Enable/disable mpv's native playlist and single-entry loops. */
+void player_set_loop(Player *p, int repeat_playlist, int repeat_single);
 void player_seek_relative(Player *p, double seconds);
 void player_seek_absolute(Player *p, double seconds);
 void player_set_volume(Player *p, double volume);

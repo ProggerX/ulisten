@@ -30,6 +30,8 @@ typedef struct App {
     int running;
     int dirty;
     int modified;
+    int repeat; /* repeat whole playlist */
+    int single; /* repeat current track */
     int player_tracks_dirty;
     int64_t tracks_dirty_at_ms;
 
@@ -51,6 +53,10 @@ void app_text_changed(App *app);
 
 void app_play_index(App *app, int index);
 void app_play_selected(App *app);
+void app_set_repeat(App *app, int on);
+void app_toggle_repeat(App *app);
+void app_set_single(App *app, int on);
+void app_toggle_single(App *app);
 void app_play(App *app);
 void app_pause(App *app);
 void app_toggle_pause(App *app);

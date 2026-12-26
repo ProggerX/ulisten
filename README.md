@@ -79,7 +79,10 @@ editor uses vim modal editing and starts in NORMAL mode:
   (`3j`), `i a I A o O`, `v V`, `y yy`, `d dd dw D`, `p P`, `x X`, `u`,
   `Ctrl+R`, `:` commands. Playback: `Space` play/pause, `<`/`>` prev/next
   track, `f`/`b` seek forward/backward by 1s (counts work: `5f` = +5s,
-  `5b` = -5s), `Ctrl+Enter` play entry at cursor.
+  `5b` = -5s), `r` toggle repeat-playlist, `s` (or `Y`) toggle single-track
+  repeat, `Ctrl+Enter` play entry at cursor. Active repeat modes are shown
+  in the top-right indicator (`REPEAT`/`SINGLE`); MPRIS `LoopStatus`
+  (`None`/`Playlist`/`Track`) is kept in sync.
 - **INSERT**: type text; `Esc` returns to NORMAL.
 - **VISUAL**: move to extend selection; `y` yank, `d`/`x` delete, `c` change,
   `p` replace, `Esc`/`v` exit.
@@ -88,8 +91,10 @@ editor uses vim modal editing and starts in NORMAL mode:
   unsaved changes; `:w` with no filename writes `playlist.m3u`.
   Playback ex commands: `:play`, `:pause`, `:playpause`/`:toggle`, `:stop`,
   `:next`/`:n`, `:prev`/`:previous`, `:playline` (entry at cursor),
-  `:seek +5` / `:seek -5` / `:seek 12.5` (seconds), and
-  `:volume 50` / `:volume +5` / `:volume -5` / `:volume` (query). Error
+  `:seek +5` / `:seek -5` / `:seek 12.5` (seconds),
+  `:volume 50` / `:volume +5` / `:volume -5` / `:volume` (query),
+  `:repeat [on|off|toggle]` (repeat playlist), and
+  `:single [on|off|toggle]` (repeat current track). Error
   messages stay in the top bar for 6 seconds; success messages for 2 seconds.
 
 Global shortcuts: `f`/`b` seek ±1s in NORMAL (ncmpcpp binds; `5f`/`5b` =

@@ -198,6 +198,17 @@ static void app_report_note_pos(App *app, double pos)
         app->report_last_pos = pos;
 }
 
+static double app_entry_duration(App *app)
+{
+    if (app->playlist && app->current_index >= 0 &&
+        (size_t)app->current_index < app->playlist->count) {
+        double dur = app->playlist->entries[app->current_index].duration;
+        if (dur > 0)
+            return dur;
+    }
+    return player_duration(app->player);
+}
+
 static void app_report_tick(App *app)
 {
     if (!app->report_active || !app->player)
@@ -208,6 +219,17 @@ static void app_report_tick(App *app)
     double pos = player_position(app->player);
     if (!(pos >= 0))
         pos = 0;
+    if (ps == PLAYER_PLAYING && app->single) {
+        double dur = app_entry_duration(app);
+        if (dur > 0 && app->report_last_pos > dur * 0.5 &&
+            pos + 0.5 < app->report_last_pos) {
+            /* mpv loop-file restarted the entry without file events. */
+            app_report_finish(app, dur);
+            app_report_start(app);
+            app_report_send(app, "playing", REPORT_STATE_PLAYING, pos);
+            return;
+        }
+    }
     int64_t now = app_now_ms();
     if (ps == PLAYER_PLAYING) {
         if (app->report_last_state == REPORT_STATE_STARTING ||
@@ -369,6 +391,23 @@ static void mpris_op_quit(void *ud)
     a->running = 0;
 }
 
+static void mpris_op_set_loop_status(void *ud, const char *status)
+{
+    App *a = ud;
+    if (strcmp(status, "Playlist") == 0) {
+        a->repeat = 1;
+        a->single = 0;
+    } else if (strcmp(status, "Track") == 0) {
+        a->repeat = 0;
+        a->single = 1;
+    } else {
+        a->repeat = 0;
+        a->single = 0;
+    }
+    player_set_loop(a->player, a->repeat, a->single);
+    a->dirty = 1;
+}
+
 static void mpris_op_get_state(void *ud, MprisState *st)
 {
     App *a = ud;
@@ -376,6 +415,7 @@ static void mpris_op_get_state(void *ud, MprisState *st)
     st->playback_status = ps == PLAYER_PLAYING ? "Playing"
                          : ps == PLAYER_PAUSED ? "Paused"
                                                : "Stopped";
+    st->loop_status = a->single ? "Track" : a->repeat ? "Playlist" : "None";
     int count = a->playlist ? (int)a->playlist->count : 0;
     int has_track = a->current_index >= 0 && a->current_index < count &&
                     ps != PLAYER_STOPPED && a->playlist;
@@ -438,6 +478,7 @@ int app_init(App *app, const char *theme_path)
         .set_position = mpris_op_set_position,
         .open_uri = mpris_op_open_uri,
         .set_volume = mpris_op_set_volume,
+        .set_loop_status = mpris_op_set_loop_status,
         .quit = mpris_op_quit,
         .get_state = mpris_op_get_state,
     };
@@ -642,6 +683,35 @@ void app_play_selected(App *app)
     if (chosen < 0)
         chosen = (int)app->playlist->count - 1;
     app_play_index(app, chosen);
+}
+
+static void app_apply_loop_modes(App *app)
+{
+    if (app->player)
+        player_set_loop(app->player, app->repeat, app->single);
+    app->dirty = 1;
+}
+
+void app_set_repeat(App *app, int on)
+{
+    app->repeat = on ? 1 : 0;
+    app_apply_loop_modes(app);
+}
+
+void app_toggle_repeat(App *app)
+{
+    app_set_repeat(app, !app->repeat);
+}
+
+void app_set_single(App *app, int on)
+{
+    app->single = on ? 1 : 0;
+    app_apply_loop_modes(app);
+}
+
+void app_toggle_single(App *app)
+{
+    app_set_single(app, !app->single);
 }
 
 void app_play(App *app)

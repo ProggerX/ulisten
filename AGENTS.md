@@ -24,6 +24,8 @@ NixOS has no global `pkg-config` or dev headers. The flake-parts flake
   framework).
 - The Makefile generates xdg-shell protocol code into `build/gen` via
   `wayland-scanner` and `wayland-protocols`; never hand-edit generated files.
+  It uses `-MMD -MP` dependency files — keep them working (without them,
+  changing a header can leave stale objects and cause stack corruption).
 
 Headless runtime checks need a Wayland compositor and session bus. Set
 `ULISTEN_AO=null` to avoid audio output. MPRIS bus name is
@@ -99,6 +101,11 @@ Headless runtime checks need a Wayland compositor and session bus. Set
 - Starts in vim NORMAL mode, so plain letters are commands until `i`/`a`/etc.
   `Ctrl+V` paste stays global across modes so pasting M3Us is one step.
   `Space` toggles play/pause and `<` / `>` go previous/next track in NORMAL;
+  `r` toggles repeat-playlist and `s`/`Y` toggles single-track repeat (shown
+  in the top-right indicator; `:repeat`/`:single [on|off|toggle]` too).
+  Playback repeat uses mpv `loop-playlist=inf` / `loop-file=inf` for gapless
+  looping; single-loop reportPlayback restarts are detected by a time-pos
+  wrap in `app_report_tick`. MPRIS `LoopStatus` is synced.
   ncmpcpp-style `f` / `b` seek ±1s (count prefix `5f` = +5s); word motions use
   `w`/`B`/`e` (`W`/`E` aliases) because `b` is seek. `Ctrl+Enter` plays the
   entry at the cursor; `:` also has playback commands (`:play`, `:pause`,

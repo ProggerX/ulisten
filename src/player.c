@@ -275,6 +275,8 @@ Player *player_new(const PlayerCallbacks *callbacks)
      * URL has been fully read/cached. */
     mpv_set_option_string(p->mpv, "gapless-audio", "yes");
     mpv_set_option_string(p->mpv, "prefetch-playlist", "yes");
+    mpv_set_option_string(p->mpv, "loop-playlist", "no");
+    mpv_set_option_string(p->mpv, "loop-file", "no");
     const char *ao = getenv("ULISTEN_AO");
     if (ao && ao[0])
         mpv_set_option_string(p->mpv, "ao", ao);
@@ -592,6 +594,16 @@ void player_stop(Player *p)
     p->mpv_playlist_count = 0;
     if (had)
         notify_change(p);
+}
+
+void player_set_loop(Player *p, int repeat_playlist, int repeat_single)
+{
+    if (!p || !p->valid)
+        return;
+    mpv_set_property_string(p->mpv, "loop-playlist",
+                            repeat_playlist ? "inf" : "no");
+    mpv_set_property_string(p->mpv, "loop-file",
+                            repeat_single ? "inf" : "no");
 }
 
 void player_seek_relative(Player *p, double seconds)
