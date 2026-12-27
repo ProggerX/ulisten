@@ -67,7 +67,9 @@ and pixel buffer) when the compositor supports it.
 
 The flake also builds portable, fully self-contained packages that bundle the
 glibc loader, shared libraries, fonts, CA certificates and audio backend
-plugins:
+plugins. The tarball launcher and AppImage `AppRun` are static musl binaries,
+and the AppImage runtime is static-pie, so they do not depend on the host
+glibc or shell:
 
 ```sh
 nix build .#appimage   # -> result/ulisten-0.1.0-x86_64.AppImage
