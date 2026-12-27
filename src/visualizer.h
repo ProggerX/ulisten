@@ -6,9 +6,13 @@
 typedef struct Visualizer Visualizer;
 
 #define VISUALIZER_BARS 48
+#define VISUALIZER_DEFAULT_FPS 30
+#define VISUALIZER_MIN_FPS 5
+#define VISUALIZER_MAX_FPS 120
 
-Visualizer *visualizer_new(void);
+Visualizer *visualizer_new(int fps);
 void visualizer_free(Visualizer *v);
+void visualizer_set_fps(Visualizer *v, int fps);
 
 int visualizer_start(Visualizer *v);
 void visualizer_stop(Visualizer *v);

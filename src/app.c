@@ -99,6 +99,29 @@ static int parse_bool_setting(const char *s)
     return -1;
 }
 
+static int parse_int_setting(const char *s, int min, int max, int *out)
+{
+    if (!s || !out)
+        return 0;
+    while (*s && isspace((unsigned char)*s))
+        s++;
+    errno = 0;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (end == s || errno == ERANGE)
+        return 0;
+    while (*end && isspace((unsigned char)*end))
+        end++;
+    if (*end)
+        return 0;
+    if (v < min)
+        v = min;
+    if (v > max)
+        v = max;
+    *out = (int)v;
+    return 1;
+}
+
 static int file_stamp(const char *path, FileStamp *st)
 {
     memset(st, 0, sizeof(*st));
@@ -142,6 +165,7 @@ typedef struct ConfigValues {
     int lyrics_enabled;
     int cover_enabled;
     int visualizer_enabled;
+    int visualizer_fps;
     int streamer_mode;
 } ConfigValues;
 
@@ -150,6 +174,7 @@ static void config_defaults(ConfigValues *v)
     v->lyrics_enabled = 1;
     v->cover_enabled = 1;
     v->visualizer_enabled = 1;
+    v->visualizer_fps = VISUALIZER_DEFAULT_FPS;
     v->streamer_mode = 0;
 }
 
@@ -190,7 +215,12 @@ static void config_read_file(const char *path, ConfigValues *v)
                     v->cover_enabled = b;
                 else if (strcasecmp(key, "visualizer") == 0 && b >= 0)
                     v->visualizer_enabled = b;
-                else if (strcasecmp(key, "streamer_mode") == 0 && b >= 0)
+                else if (strcasecmp(key, "visualizer_fps") == 0) {
+                    int fps;
+                    if (parse_int_setting(val, VISUALIZER_MIN_FPS,
+                                          VISUALIZER_MAX_FPS, &fps))
+                        v->visualizer_fps = fps;
+                } else if (strcasecmp(key, "streamer_mode") == 0 && b >= 0)
                     v->streamer_mode = b;
             }
         }
@@ -219,6 +249,13 @@ static void config_apply_env(ConfigValues *v)
         if (b >= 0)
             v->visualizer_enabled = b;
     }
+    env = getenv("ULISTEN_VISUALIZER_FPS");
+    if (env && env[0]) {
+        int fps;
+        if (parse_int_setting(env, VISUALIZER_MIN_FPS, VISUALIZER_MAX_FPS,
+                              &fps))
+            v->visualizer_fps = fps;
+    }
     env = getenv("ULISTEN_STREAMER_MODE");
     if (env && env[0]) {
         int b = parse_bool_setting(env);
@@ -237,6 +274,7 @@ static void load_config(App *app)
     app->lyrics_enabled = v.lyrics_enabled;
     app->cover_enabled = v.cover_enabled;
     app->visualizer_enabled = v.visualizer_enabled;
+    app->visualizer_fps = v.visualizer_fps;
     app->streamer_mode = v.streamer_mode;
     if (path)
         file_stamp(path, &app->config_stamp);
@@ -306,7 +344,7 @@ int app_save_config(App *app)
     char *out = NULL;
     size_t olen = 0, ocap = 0;
     int seen_lyrics = 0, seen_cover = 0, seen_visualizer = 0;
-    int seen_streamer_mode = 0;
+    int seen_visualizer_fps = 0, seen_streamer_mode = 0;
     char *p = data;
     while (p && *p) {
         char *nl = strchr(p, '\n');
@@ -352,6 +390,13 @@ int app_save_config(App *app)
                     buf_append_str(&out, &olen, &ocap, "\n");
                     seen_visualizer = 1;
                     handled = 1;
+                } else if (strcasecmp(key, "visualizer_fps") == 0) {
+                    char num[32];
+                    snprintf(num, sizeof(num), "visualizer_fps = %d\n",
+                             app->visualizer_fps);
+                    buf_append_str(&out, &olen, &ocap, num);
+                    seen_visualizer_fps = 1;
+                    handled = 1;
                 } else if (strcasecmp(key, "streamer_mode") == 0) {
                     buf_append_str(&out, &olen, &ocap, "streamer_mode = ");
                     buf_append_str(&out, &olen, &ocap,
@@ -385,6 +430,12 @@ int app_save_config(App *app)
         buf_append_str(&out, &olen, &ocap,
                        app->visualizer_enabled ? "on" : "off");
         buf_append_str(&out, &olen, &ocap, "\n");
+    }
+    if (!seen_visualizer_fps) {
+        char num[32];
+        snprintf(num, sizeof(num), "visualizer_fps = %d\n",
+                 app->visualizer_fps);
+        buf_append_str(&out, &olen, &ocap, num);
     }
     if (!seen_streamer_mode) {
         buf_append_str(&out, &olen, &ocap, "streamer_mode = ");
@@ -1055,7 +1106,7 @@ int app_init(App *app, const char *theme_path)
         app_free(app);
         return -1;
     }
-    app->visualizer = visualizer_new();
+    app->visualizer = visualizer_new(app->visualizer_fps);
     app->running = 1;
     return 0;
 }
@@ -1680,6 +1731,12 @@ static void app_apply_config_values(App *app, const ConfigValues *v)
             visualizer_stop(app->visualizer);
         app->dirty = 1;
     }
+    if (v->visualizer_fps != app->visualizer_fps) {
+        app->visualizer_fps = v->visualizer_fps;
+        visualizer_set_fps(app->visualizer, app->visualizer_fps);
+        visualizer_stop(app->visualizer);
+        app->dirty = 1;
+    }
     if (v->streamer_mode != app->streamer_mode) {
         app->streamer_mode = v->streamer_mode;
         app->dirty = 1;
@@ -1736,13 +1793,13 @@ static void app_watch_tick(App *app)
 int app_run(App *app)
 {
     while (app->running) {
+        app_watch_tick(app);
         int playing = player_state(app->player) == PLAYER_PLAYING;
         if (app->visualizer_enabled && playing)
             visualizer_start(app->visualizer);
         if (visualizer_tick(app->visualizer,
                             app->visualizer_enabled && playing))
             app->dirty = 1;
-        app_watch_tick(app);
         app_sync_player_if_due(app);
         app_report_tick(app);
         app_cover_tick(app);

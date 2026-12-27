@@ -12,11 +12,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VIS_FRAMERATE 20
-
 struct Visualizer {
     pid_t pid;
     int fd;
+    int fps;
     unsigned char pending[VISUALIZER_BARS];
     size_t pending_len;
     unsigned char prev[VISUALIZER_BARS];
@@ -35,7 +34,7 @@ static int64_t now_ms(void)
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static int make_conf_fd(void)
+static int make_conf_fd(int fps)
 {
     int fd = memfd_create("ulisten-cava", 0);
     if (fd < 0)
@@ -57,7 +56,7 @@ static int make_conf_fd(void)
                        "data_format = binary\n"
                        "bit_format = 8bit\n"
                        "channels = stereo\n",
-                       VIS_FRAMERATE, VISUALIZER_BARS);
+                       fps, VISUALIZER_BARS);
     if (len <= 0 || len >= (int)sizeof(buf) ||
         write(fd, buf, (size_t)len) != len || lseek(fd, 0, SEEK_SET) < 0) {
         close(fd);
@@ -74,13 +73,25 @@ static void close_fd(Visualizer *v)
     v->pending_len = 0;
 }
 
-Visualizer *visualizer_new(void)
+Visualizer *visualizer_new(int fps)
 {
     Visualizer *v = calloc(1, sizeof(*v));
     if (!v)
         abort();
     v->fd = -1;
+    visualizer_set_fps(v, fps);
     return v;
+}
+
+void visualizer_set_fps(Visualizer *v, int fps)
+{
+    if (!v)
+        return;
+    if (fps < VISUALIZER_MIN_FPS)
+        fps = VISUALIZER_MIN_FPS;
+    if (fps > VISUALIZER_MAX_FPS)
+        fps = VISUALIZER_MAX_FPS;
+    v->fps = fps;
 }
 
 int visualizer_start(Visualizer *v)
@@ -94,7 +105,7 @@ int visualizer_start(Visualizer *v)
     int64_t now = now_ms();
     if (now < v->retry_at_ms)
         return -1;
-    int conf_fd = make_conf_fd();
+    int conf_fd = make_conf_fd(v->fps);
     if (conf_fd < 0) {
         v->retry_at_ms = now + 5000;
         return -1;

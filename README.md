@@ -106,12 +106,13 @@ Create `$XDG_CONFIG_HOME/ulisten/config` (or `~/.config/ulisten/config`):
 lyrics = off
 cover = off
 visualizer = off
+visualizer_fps = 60
 streamer_mode = on
 ```
 
 Environment variables `ULISTEN_LYRICS=0`, `ULISTEN_COVER=0`,
-`ULISTEN_VISUALIZER=0` and `ULISTEN_STREAMER_MODE=1` override the config
-file. If both lyrics and cover are disabled, the bottom pane is hidden entirely
+`ULISTEN_VISUALIZER=0`, `ULISTEN_VISUALIZER_FPS=60` and
+`ULISTEN_STREAMER_MODE=1` override the config file. If both lyrics and cover are disabled, the bottom pane is hidden entirely
 and the playlist uses the full window. Streamer mode (`streamer_mode = on`)
 protects sensitive URL arguments (tokens, credentials, query strings) from
 shoulder-surfing and screenshots: non-comment URLs are displayed up to `?`
@@ -131,7 +132,8 @@ If `cava` is available on `PATH` (or via `ULISTEN_CAVA`), a small
 half-transparent bar visualizer is drawn at the bottom of the playlist pane
 while playing. It is optional: without `cava` ulisten still builds and runs
 normally, and the visualizer simply stays hidden. Set `visualizer = off` or
-`ULISTEN_VISUALIZER=0` to disable launching it.
+`ULISTEN_VISUALIZER=0` to disable launching it. `visualizer_fps` sets cava's
+refresh rate (default `30`, clamped to `5..120`; changes restart cava live).
 
 ### OpenSubsonic playback reporting
 

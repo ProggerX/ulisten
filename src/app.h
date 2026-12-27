@@ -46,6 +46,7 @@ typedef struct App {
     int lyrics_enabled;
     int cover_enabled;
     int visualizer_enabled;
+    int visualizer_fps;
     int streamer_mode;
     Visualizer *visualizer;
     int player_tracks_dirty;
