@@ -24,4 +24,4 @@ if [ -d "$APPDIR/usr/lib/alsa-lib" ]; then
 fi
 
 exec "$APPDIR/usr/lib/@LOADER@" --library-path "$APPDIR/usr/lib" \
-  "$APPDIR/usr/bin/ulisten" "$@"
+  "$APPDIR/usr/lib/ulisten/ulisten" "$@"

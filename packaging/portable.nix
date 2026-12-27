@@ -34,15 +34,16 @@ let
       set -euo pipefail
       OUT=$out
       mkdir -p \
-        "$OUT/usr/bin" \
-        "$OUT/usr/lib" \
-        "$OUT/usr/share/icons/hicolor/256x256/apps" \
-        "$OUT/usr/share/ulisten/themes" \
-        "$OUT/usr/share/fonts" \
-        "$OUT/usr/etc/fonts" \
-        "$OUT/usr/etc/ssl/certs"
+        "$OUT/bin" \
+        "$OUT/lib/ulisten" \
+        "$OUT/share/icons/hicolor/256x256/apps" \
+        "$OUT/share/applications" \
+        "$OUT/share/ulisten/themes" \
+        "$OUT/share/fonts" \
+        "$OUT/etc/fonts" \
+        "$OUT/etc/ssl/certs"
 
-      install -m755 ${ulisten}/bin/ulisten "$OUT/usr/bin/ulisten"
+      install -m755 ${ulisten}/bin/ulisten "$OUT/lib/ulisten/ulisten"
 
       ldd ${ulisten}/bin/ulisten \
         | awk '$2 == "=>" && $3 ~ /^\/nix\/store\// { print $3 }' \
@@ -53,15 +54,15 @@ let
         for f in "$dir"/*; do
           [ -e "$f" ] || continue
           [ "$(readlink -f "$f")" = "$real" ] || continue
-          cp -af --no-preserve=mode "$f" "$OUT/usr/lib/$(basename "$f")"
+          cp -af --no-preserve=mode "$f" "$OUT/lib/$(basename "$f")"
         done
       done < needed-libs.txt
 
       while IFS= read -r p; do
         for sub in pipewire-0.3 spa-0.2 alsa-lib; do
-          if [ -d "$p/lib/$sub" ] && [ ! -d "$OUT/usr/lib/$sub" ]; then
-            mkdir -p "$OUT/usr/lib/$sub"
-            cp -a "$p/lib/$sub/." "$OUT/usr/lib/$sub/"
+          if [ -d "$p/lib/$sub" ] && [ ! -d "$OUT/lib/$sub" ]; then
+            mkdir -p "$OUT/lib/$sub"
+            cp -a "$p/lib/$sub/." "$OUT/lib/$sub/"
           fi
         done
       done < ${closureInfo}/store-paths
@@ -70,16 +71,16 @@ let
       if [ -n "$glibc" ] && [ -d "$glibc/lib" ]; then
         find "$glibc/lib" -maxdepth 1 \( -type f -o -type l \) \
           \( -name 'ld-linux-*.so.*' -o -name 'libnss_*.so.*' \) \
-          -exec cp -Lf --no-preserve=mode -t "$OUT/usr/lib" {} +
-        chmod +x "$OUT/usr/lib"/ld-linux-*.so.*
+          -exec cp -Lf --no-preserve=mode -t "$OUT/lib" {} +
+        chmod +x "$OUT/lib"/ld-linux-*.so.*
         if [ -d "$glibc/lib/gconv" ]; then
-          mkdir -p "$OUT/usr/lib/gconv"
-          cp -a "$glibc/lib/gconv/." "$OUT/usr/lib/gconv/"
+          mkdir -p "$OUT/lib/gconv"
+          cp -a "$glibc/lib/gconv/." "$OUT/lib/gconv/"
         fi
       fi
-      chmod -R u+w "$OUT/usr/lib"
+      chmod -R u+w "$OUT/lib"
 
-      find "$OUT/usr/lib" -type f | while IFS= read -r f; do
+      find "$OUT/lib" -type f | while IFS= read -r f; do
         base=$(basename "$f")
         case "$base" in
           ld-linux-*|ld-*.so*) continue ;;
@@ -92,28 +93,26 @@ let
         fi
       done
 
-      patchelf --remove-rpath "$OUT/usr/bin/ulisten"
-      patchelf --set-interpreter "${interp}" "$OUT/usr/bin/ulisten" || true
+      patchelf --remove-rpath "$OUT/lib/ulisten/ulisten"
+      patchelf --set-interpreter "${interp}" "$OUT/lib/ulisten/ulisten" || true
 
-      cp ${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf "$OUT/usr/share/fonts/"
-      cp ${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono-Bold.ttf "$OUT/usr/share/fonts/"
-      cp ${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf "$OUT/usr/share/fonts/"
-      cp ${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans-Bold.ttf "$OUT/usr/share/fonts/"
-      install -m644 ${./fonts.conf} "$OUT/usr/etc/fonts/fonts.conf"
+      cp ${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf "$OUT/share/fonts/"
+      cp ${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono-Bold.ttf "$OUT/share/fonts/"
+      cp ${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf "$OUT/share/fonts/"
+      cp ${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans-Bold.ttf "$OUT/share/fonts/"
+      install -m644 ${./fonts.conf} "$OUT/etc/fonts/fonts.conf"
       install -m644 ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt \
-        "$OUT/usr/etc/ssl/certs/ca-bundle.crt"
+        "$OUT/etc/ssl/certs/ca-bundle.crt"
 
-      install -m644 ${../assets/ulisten.png} "$OUT/ulisten.png"
-      ln -s ulisten.png "$OUT/.DirIcon"
       install -m644 ${../assets/ulisten.png} \
-        "$OUT/usr/share/icons/hicolor/256x256/apps/ulisten.png"
-      install -m644 ${../packaging/ulisten.desktop} "$OUT/ulisten.desktop"
-      cp -a ${../themes}/. "$OUT/usr/share/ulisten/themes/"
+        "$OUT/share/icons/hicolor/256x256/apps/ulisten.png"
+      install -m644 ${../packaging/ulisten.desktop} \
+        "$OUT/share/applications/ulisten.desktop"
+      cp -a ${../themes}/. "$OUT/share/ulisten/themes/"
 
-      install -m755 ${./AppRun} "$OUT/AppRun"
-      loader=$(basename "$(ls "$OUT/usr/lib"/ld-linux-*.so.* | head -n 1)")
-      sed -i "s|@LOADER@|$loader|g" "$OUT/AppRun"
-      ln -s AppRun "$OUT/ulisten"
+      install -m755 ${./launcher} "$OUT/bin/ulisten"
+      loader=$(basename "$(ls "$OUT/lib"/ld-linux-*.so.* | head -n 1)")
+      sed -i "s|@LOADER@|$loader|g" "$OUT/bin/ulisten"
     '';
   };
 
@@ -132,7 +131,7 @@ let
       pkgdir=$(mktemp -d)
       mkdir -p "$pkgdir/ulisten-${version}-${arch}"
       cp -a ${portable}/. "$pkgdir/ulisten-${version}-${arch}/"
-      chmod +x "$pkgdir/ulisten-${version}-${arch}/AppRun"
+      chmod +x "$pkgdir/ulisten-${version}-${arch}/bin/ulisten"
       tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
         --mode='u+rwX,go+rX,go-w' \
         -C "$pkgdir" -cf - "ulisten-${version}-${arch}" \
@@ -150,10 +149,18 @@ let
     ];
     buildCommand = ''
       set -euo pipefail
-      mkdir -p "$out"
-      cp -a ${portable} AppDir
+      mkdir -p "$out" AppDir/usr
+      cp -a ${portable}/bin AppDir/usr/bin
+      cp -a ${portable}/lib AppDir/usr/lib
+      cp -a ${portable}/share AppDir/usr/share
+      cp -a ${portable}/etc AppDir/usr/etc
       chmod -R u+w AppDir
-      chmod +x AppDir/AppRun
+      install -m644 ${../assets/ulisten.png} AppDir/ulisten.png
+      ln -s ulisten.png AppDir/.DirIcon
+      install -m644 ${../packaging/ulisten.desktop} AppDir/ulisten.desktop
+      install -m755 ${./AppRun} AppDir/AppRun
+      loader=$(basename "$(ls AppDir/usr/lib/ld-linux-*.so.* | head -n 1)")
+      sed -i "s|@LOADER@|$loader|g" AppDir/AppRun
       mksquashfs AppDir filesystem.squashfs -all-root -noappend -comp gzip \
         -no-progress > /dev/null
       cat ${runtime} filesystem.squashfs \

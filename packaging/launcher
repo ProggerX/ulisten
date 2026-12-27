@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+case "$0" in
+  */*) _bindir=${0%/*} ;;
+  *) _bindir=$(dirname "$(command -v "$0")") ;;
+esac
+PREFIX=$(CDPATH= cd -P "$_bindir/.." && pwd)
+
+export FONTCONFIG_FILE="$PREFIX/etc/fonts/fonts.conf"
+export SSL_CERT_FILE="$PREFIX/etc/ssl/certs/ca-bundle.crt"
+export CURL_CA_BUNDLE="$PREFIX/etc/ssl/certs/ca-bundle.crt"
+
+if [ -d "$PREFIX/lib/spa-0.2" ]; then
+  export SPA_PLUGIN_DIR="$PREFIX/lib/spa-0.2"
+fi
+if [ -d "$PREFIX/lib/pipewire-0.3" ]; then
+  export PIPEWIRE_MODULE_DIR="$PREFIX/lib/pipewire-0.3"
+fi
+if [ -d "$PREFIX/lib/alsa-lib" ]; then
+  export ALSA_PLUGIN_DIR="$PREFIX/lib/alsa-lib"
+fi
+
+exec "$PREFIX/lib/@LOADER@" --library-path "$PREFIX/lib" \
+  "$PREFIX/lib/ulisten/ulisten" "$@"

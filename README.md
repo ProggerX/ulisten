@@ -75,11 +75,12 @@ nix build .#tarball    # -> result/ulisten-0.1.0-x86_64.tar.gz
 nix build .#portable   # AppDir tree
 ```
 
-The tarball extracts and runs directly with `./ulisten`; the AppImage runs
-directly on systems with FUSE or via `--appimage-extract-and-run`. Both still
-need a Wayland compositor and an audio server/device at runtime. Pushing a
-`v*` tag (or manually running the GitHub Actions workflow) builds x86_64 and
-aarch64 artifacts and attaches them to a GitHub Release.
+The tarball extracts to a standard prefix layout (`bin/`, `lib/`, `share/`,
+`etc/`) and runs via `bin/ulisten`; the AppImage runs directly on systems with
+FUSE or via `--appimage-extract-and-run`. Both still need a Wayland compositor
+and an audio server/device at runtime. Pushing a `v*` tag (or manually running
+the GitHub Actions workflow) builds x86_64 and aarch64 artifacts and attaches
+them to a GitHub Release.
 
 ## Usage
 
