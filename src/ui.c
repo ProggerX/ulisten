@@ -34,6 +34,7 @@ typedef enum {
     MENU_CLOSED = 0,
     MENU_MAIN,
     MENU_SETTINGS,
+    MENU_THEMES,
 } MenuPage;
 
 enum {
@@ -48,17 +49,23 @@ enum {
     MENU_ACT_COVER,
     MENU_ACT_VISUALIZER,
     MENU_ACT_STREAMER_MODE,
+    MENU_ACT_THEMES,
+    MENU_ACT_THEME_BACK,
+    MENU_ACT_THEME_SELECT,
 };
 
 typedef struct MenuItem {
     const char *label;
     int action;
     int checkbox;
+    int theme_index;
 } MenuItem;
+
+#define MENU_MAX_ITEMS 64
 
 typedef struct MenuLayout {
     Rect panel;
-    Rect items[8];
+    Rect items[MENU_MAX_ITEMS];
     int n;
     int pad;
     int row_h;
@@ -109,6 +116,10 @@ struct Ui {
     int menu_hover;
     double menu_x;
     double menu_y;
+    ThemeInfo *themes;
+    size_t theme_count;
+    MenuItem *theme_items;
+    int theme_items_n;
 
     int clipboard_stale;
     int vim_paste_pending;
@@ -188,19 +199,20 @@ static int rect_contains(const Rect *r, double x, double y)
 }
 
 static const MenuItem menu_main_items[] = {
-    {"seek -5s", MENU_ACT_SEEK_BACK, 0},
-    {"seek +5s", MENU_ACT_SEEK_FWD, 0},
-    {"repeat", MENU_ACT_REPEAT, 1},
-    {"single", MENU_ACT_SINGLE, 1},
-    {"settings >", MENU_ACT_SETTINGS, 0},
+    {"seek -5s", MENU_ACT_SEEK_BACK, 0, 0},
+    {"seek +5s", MENU_ACT_SEEK_FWD, 0, 0},
+    {"repeat", MENU_ACT_REPEAT, 1, 0},
+    {"single", MENU_ACT_SINGLE, 1, 0},
+    {"settings >", MENU_ACT_SETTINGS, 0, 0},
 };
 
 static const MenuItem menu_settings_items[] = {
-    {"< back", MENU_ACT_BACK, 0},
-    {"lyrics", MENU_ACT_LYRICS, 1},
-    {"cover", MENU_ACT_COVER, 1},
-    {"visualizer", MENU_ACT_VISUALIZER, 1},
-    {"streamer mode", MENU_ACT_STREAMER_MODE, 1},
+    {"< back", MENU_ACT_BACK, 0, 0},
+    {"lyrics", MENU_ACT_LYRICS, 1, 0},
+    {"cover", MENU_ACT_COVER, 1, 0},
+    {"visualizer", MENU_ACT_VISUALIZER, 1, 0},
+    {"streamer mode", MENU_ACT_STREAMER_MODE, 1, 0},
+    {"theme >", MENU_ACT_THEMES, 0, 0},
 };
 
 static int menu_is_open(const Ui *ui)
@@ -216,8 +228,40 @@ static void menu_close(Ui *ui)
     ui->menu_hover = -1;
 }
 
-static const MenuItem *menu_items(const Ui *ui, int *n)
+static void ui_refresh_themes(Ui *ui)
 {
+    if (!ui)
+        return;
+    app_free_themes(ui->themes, ui->theme_count);
+    ui->themes = NULL;
+    ui->theme_count = 0;
+    free(ui->theme_items);
+    ui->theme_items = NULL;
+    ui->theme_items_n = 0;
+    if (!ui->app)
+        return;
+    app_list_themes(ui->app, &ui->themes, &ui->theme_count);
+    size_t max = ui->theme_count;
+    if (max > MENU_MAX_ITEMS - 1)
+        max = MENU_MAX_ITEMS - 1;
+    ui->theme_items = calloc(max + 1, sizeof(MenuItem));
+    if (!ui->theme_items)
+        abort();
+    ui->theme_items[0] = (MenuItem){ "< back", MENU_ACT_THEME_BACK, 0, 0 };
+    for (size_t i = 0; i < max; i++) {
+        ui->theme_items[i + 1] = (MenuItem){
+            ui->themes[i].name, MENU_ACT_THEME_SELECT, 1, (int)i
+        };
+    }
+    ui->theme_items_n = (int)(max + 1);
+}
+
+static const MenuItem *menu_items(Ui *ui, int *n)
+{
+    if (ui->menu_page == MENU_THEMES) {
+        *n = ui->theme_items_n;
+        return ui->theme_items ? ui->theme_items : menu_settings_items;
+    }
     if (ui->menu_page == MENU_SETTINGS) {
         *n = (int)(sizeof(menu_settings_items) / sizeof(menu_settings_items[0]));
         return menu_settings_items;
@@ -282,9 +326,10 @@ static int menu_item_at(const MenuLayout *ml, double x, double y)
     return -1;
 }
 
-static void menu_activate(App *app, int action)
+static void menu_activate(App *app, const MenuItem *item)
 {
     Ui *ui = app->ui;
+    int action = item ? item->action : MENU_ACT_NONE;
     switch (action) {
     case MENU_ACT_SEEK_BACK:
         menu_close(ui);
@@ -334,6 +379,42 @@ static void menu_activate(App *app, int action)
         if (app_set_streamer_mode(app, !app->streamer_mode) != 0)
             set_message(app, 1, "E: cannot write config");
         break;
+    case MENU_ACT_THEMES: {
+        MenuLayout ml;
+        menu_layout(app, &ml);
+        ui->menu_x = ml.panel.x;
+        ui->menu_y = ml.panel.y;
+        ui_refresh_themes(ui);
+        ui->menu_page = MENU_THEMES;
+        ui->menu_hover = -1;
+        break;
+    }
+    case MENU_ACT_THEME_BACK: {
+        MenuLayout ml;
+        menu_layout(app, &ml);
+        ui->menu_x = ml.panel.x;
+        ui->menu_y = ml.panel.y;
+        ui->menu_page = MENU_SETTINGS;
+        ui->menu_hover = -1;
+        break;
+    }
+    case MENU_ACT_THEME_SELECT: {
+        int idx = item ? item->theme_index : -1;
+        if (idx >= 0 && (size_t)idx < ui->theme_count) {
+            const char *name = ui->themes[idx].name;
+            int rc = app_select_theme(app, name);
+            if (rc == 0) {
+                const char *active = app_active_theme_name(app);
+                set_message(app, 0, "theme: %s", active ? active : name);
+            } else if (rc == -1) {
+                set_message(app, 1, "E: unknown theme: %s", name);
+            } else {
+                set_message(app, 1, "E: cannot load theme: %s", name);
+            }
+            ui_refresh_themes(ui);
+        }
+        break;
+    }
     default:
         break;
     }
@@ -454,15 +535,20 @@ static void layout_set_line(Ui *ui, const char *text, size_t len)
     pango_layout_set_text(ui->layout, text ? text : "", (int)len);
 }
 
-static int menu_item_checked(const App *app, int action)
+static int menu_item_checked(const App *app, const Ui *ui,
+                             const MenuItem *item)
 {
-    switch (action) {
+    switch (item->action) {
     case MENU_ACT_REPEAT: return app->repeat;
     case MENU_ACT_SINGLE: return app->single;
     case MENU_ACT_LYRICS: return app->lyrics_enabled;
     case MENU_ACT_COVER: return app->cover_enabled;
     case MENU_ACT_VISUALIZER: return app->visualizer_enabled;
     case MENU_ACT_STREAMER_MODE: return app->streamer_mode;
+    case MENU_ACT_THEME_SELECT:
+        return item->theme_index >= 0 &&
+               (size_t)item->theme_index < ui->theme_count &&
+               ui->themes[item->theme_index].active;
     default: return 0;
     }
 }
@@ -509,7 +595,7 @@ static void draw_menu(App *app, cairo_t *cr)
             set_color(cr, t->base[1]);
             cairo_rectangle(cr, bx + 1, by + 1, ml.box - 2, ml.box - 2);
             cairo_fill(cr);
-            if (menu_item_checked(app, items[i].action)) {
+            if (menu_item_checked(app, ui, &items[i])) {
                 set_color(cr, t->base[13]);
                 cairo_rectangle(cr, bx + 2, by + 2, ml.box - 4, ml.box - 4);
                 cairo_fill(cr);
@@ -876,6 +962,8 @@ void ui_free(Ui *ui)
     if (!ui)
         return;
     clear_lyric_cache(ui);
+    app_free_themes(ui->themes, ui->theme_count);
+    free(ui->theme_items);
     free(ui->message);
     free(ui->yank);
     if (ui->lyrics_layout)
@@ -2058,6 +2146,41 @@ static void execute_command(App *app)
                     (int)lround(player_volume(app->player) * 100.0));
         return;
     }
+    if (strcmp(cmd, "theme") == 0) {
+        if (!arg[0]) {
+            ThemeInfo *themes = NULL;
+            size_t n = 0;
+            app_list_themes(app, &themes, &n);
+            char buf[512];
+            size_t off = 0;
+            buf[0] = '\0';
+            for (size_t i = 0; i < n && off + 4 < sizeof(buf); i++) {
+                const char *nm = themes[i].name;
+                int wrote = snprintf(buf + off, sizeof(buf) - off, "%s%s%s",
+                                     off ? " " : "",
+                                     themes[i].active ? "*" : "", nm);
+                if (wrote < 0 || (size_t)wrote >= sizeof(buf) - off)
+                    break;
+                off += (size_t)wrote;
+            }
+            app_free_themes(themes, n);
+            if (n == 0)
+                set_message(app, 0, "no installed themes");
+            else
+                set_message(app, 0, "themes: %s", buf);
+            return;
+        }
+        int rc = app_select_theme(app, arg);
+        if (rc == 0) {
+            const char *active = app_active_theme_name(app);
+            set_message(app, 0, "theme: %s", active ? active : arg);
+        } else if (rc == -1) {
+            set_message(app, 1, "E: unknown theme: %s", arg);
+        } else {
+            set_message(app, 1, "E: cannot load theme: %s", arg);
+        }
+        return;
+    }
     if (strcmp(cmd, "repeat") == 0) {
         int v;
         if (!parse_toggle_arg(arg, app->repeat, &v)) {
@@ -2160,7 +2283,7 @@ void ui_handle_pointer_button(App *app, uint32_t button, int pressed, double x, 
                 int n = 0;
                 const MenuItem *items = menu_items(ui, &n);
                 if (idx < n)
-                    menu_activate(app, items[idx].action);
+                    menu_activate(app, &items[idx]);
             } else {
                 menu_close(ui);
                 app->dirty = 1;

@@ -2,7 +2,9 @@
 
 #include <cairo.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <poll.h>
 #include <stdio.h>
@@ -147,18 +149,30 @@ static int stamp_equal(const FileStamp *a, const FileStamp *b)
            a->size == b->size;
 }
 
-static char *config_file_path(void)
+static char *config_dir_path(void)
 {
     const char *xdg = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
     char *path = NULL;
     if (xdg && xdg[0]) {
-        if (asprintf(&path, "%s/ulisten/config", xdg) < 0)
+        if (asprintf(&path, "%s/ulisten", xdg) < 0)
             path = NULL;
     } else if (home && home[0]) {
-        if (asprintf(&path, "%s/.config/ulisten/config", home) < 0)
+        if (asprintf(&path, "%s/.config/ulisten", home) < 0)
             path = NULL;
     }
+    return path;
+}
+
+static char *config_file_path(void)
+{
+    char *dir = config_dir_path();
+    if (!dir)
+        return NULL;
+    char *path = NULL;
+    if (asprintf(&path, "%s/config", dir) < 0)
+        path = NULL;
+    free(dir);
     return path;
 }
 
@@ -169,6 +183,7 @@ typedef struct ConfigValues {
     int visualizer_fps;
     int streamer_mode;
     int font_size;
+    char *theme_name;
 } ConfigValues;
 
 static void config_defaults(ConfigValues *v)
@@ -179,6 +194,13 @@ static void config_defaults(ConfigValues *v)
     v->visualizer_fps = VISUALIZER_DEFAULT_FPS;
     v->streamer_mode = 0;
     v->font_size = UI_FONT_SIZE_DEFAULT;
+    v->theme_name = NULL;
+}
+
+static void config_free(ConfigValues *v)
+{
+    free(v->theme_name);
+    v->theme_name = NULL;
 }
 
 static void config_read_file(const char *path, ConfigValues *v)
@@ -230,6 +252,17 @@ static void config_read_file(const char *path, ConfigValues *v)
                     if (parse_int_setting(val, UI_FONT_SIZE_MIN,
                                           UI_FONT_SIZE_MAX, &size))
                         v->font_size = size;
+                } else if (strcasecmp(key, "theme") == 0) {
+                    size_t n = strlen(val);
+                    while (n > 0 && isspace((unsigned char)val[n - 1]))
+                        val[--n] = '\0';
+                    if (n >= 2 && ((val[0] == '"' && val[n - 1] == '"') ||
+                                   (val[0] == '\'' && val[n - 1] == '\''))) {
+                        val[n - 1] = '\0';
+                        val++;
+                    }
+                    free(v->theme_name);
+                    v->theme_name = val[0] ? xstrdup0(val) : NULL;
                 }
             }
         }
@@ -292,6 +325,10 @@ static void load_config(App *app)
     app->visualizer_fps = v.visualizer_fps;
     app->streamer_mode = v.streamer_mode;
     app->font_size = v.font_size;
+    free(app->theme_name);
+    app->theme_name = v.theme_name;
+    v.theme_name = NULL;
+    config_free(&v);
     if (path)
         file_stamp(path, &app->config_stamp);
     free(path);
@@ -361,6 +398,7 @@ int app_save_config(App *app)
     size_t olen = 0, ocap = 0;
     int seen_lyrics = 0, seen_cover = 0, seen_visualizer = 0;
     int seen_visualizer_fps = 0, seen_streamer_mode = 0, seen_font_size = 0;
+    int seen_theme = 0;
     char *p = data;
     while (p && *p) {
         char *nl = strchr(p, '\n');
@@ -427,6 +465,14 @@ int app_save_config(App *app)
                     buf_append_str(&out, &olen, &ocap, num);
                     seen_font_size = 1;
                     handled = 1;
+                } else if (strcasecmp(key, "theme") == 0) {
+                    if (app->theme_name && app->theme_name[0]) {
+                        buf_append_str(&out, &olen, &ocap, "theme = ");
+                        buf_append_str(&out, &olen, &ocap, app->theme_name);
+                        buf_append_str(&out, &olen, &ocap, "\n");
+                    }
+                    seen_theme = 1;
+                    handled = 1;
                 }
             }
         }
@@ -471,6 +517,11 @@ int app_save_config(App *app)
         snprintf(num, sizeof(num), "font_size = %d\n", app->font_size);
         buf_append_str(&out, &olen, &ocap, num);
     }
+    if (!seen_theme && app->theme_name && app->theme_name[0]) {
+        buf_append_str(&out, &olen, &ocap, "theme = ");
+        buf_append_str(&out, &olen, &ocap, app->theme_name);
+        buf_append_str(&out, &olen, &ocap, "\n");
+    }
 
     FILE *fp = fopen(path, "wb");
     if (!fp) {
@@ -492,34 +543,446 @@ int app_save_config(App *app)
     return bad ? -1 : 0;
 }
 
-static char *resolve_theme_path(const char *theme_path)
+static char *user_themes_dir(void)
 {
+    char *dir = config_dir_path();
+    if (!dir)
+        return NULL;
+    char *themes = NULL;
+    if (asprintf(&themes, "%s/themes", dir) < 0)
+        themes = NULL;
+    free(dir);
+    return themes;
+}
+
+static void theme_dir_push(char ***dirs, size_t *count, char *dir)
+{
+    if (!dir || !dir[0]) {
+        free(dir);
+        return;
+    }
+    char **n = realloc(*dirs, (*count + 1) * sizeof(*n));
+    if (!n)
+        abort();
+    *dirs = n;
+    (*dirs)[(*count)++] = dir;
+}
+
+static char **theme_search_dirs(size_t *count)
+{
+    char **dirs = NULL;
+    *count = 0;
+    theme_dir_push(&dirs, count, user_themes_dir());
+
+    char exe[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        char *slash = strrchr(exe, '/');
+        if (slash) {
+            *slash = '\0';
+            char *p = NULL;
+            if (asprintf(&p, "%s/../share/ulisten/themes", exe) > 0)
+                theme_dir_push(&dirs, count, p);
+            if (asprintf(&p, "%s/../themes", exe) > 0)
+                theme_dir_push(&dirs, count, p);
+        }
+    }
+    theme_dir_push(&dirs, count, xstrdup0("themes"));
+    return dirs;
+}
+
+static void theme_dirs_free(char **dirs, size_t count)
+{
+    for (size_t i = 0; i < count; i++)
+        free(dirs[i]);
+    free(dirs);
+}
+
+static int has_theme_ext(const char *filename)
+{
+    size_t n = strlen(filename);
+    if (n > 5 && strcasecmp(filename + n - 5, ".yaml") == 0)
+        return 1;
+    if (n > 4 && strcasecmp(filename + n - 4, ".yml") == 0)
+        return 1;
+    return 0;
+}
+
+static char *theme_name_from_file(const char *filename)
+{
+    size_t n = strlen(filename);
+    if (n > 5 && strcasecmp(filename + n - 5, ".yaml") == 0)
+        n -= 5;
+    else if (n > 4 && strcasecmp(filename + n - 4, ".yml") == 0)
+        n -= 4;
+    char *name = malloc(n + 1);
+    if (!name)
+        abort();
+    memcpy(name, filename, n);
+    name[n] = '\0';
+    return name;
+}
+
+static int path_under_dir(const char *path, const char *dir)
+{
+    if (!path || !dir)
+        return 0;
+    size_t n = strlen(dir);
+    if (n > 0 && dir[n - 1] == '/')
+        n--;
+    if (strncmp(path, dir, n) != 0)
+        return 0;
+    return path[n] == '/' || path[n] == '\0';
+}
+
+typedef struct {
+    char *name;
+    char *path;
+} ThemeFile;
+
+static int theme_file_cmp(const void *a, const void *b)
+{
+    const ThemeFile *ta = a;
+    const ThemeFile *tb = b;
+    return strcmp(ta->name, tb->name);
+}
+
+static ThemeFile *scan_themes(size_t *count)
+{
+    char **dirs = NULL;
+    size_t ndirs = 0;
+    dirs = theme_search_dirs(&ndirs);
+    ThemeFile *list = NULL;
+    size_t n = 0, cap = 0;
+    for (size_t d = 0; d < ndirs; d++) {
+        DIR *dp = opendir(dirs[d]);
+        if (!dp)
+            continue;
+        struct dirent *de;
+        while ((de = readdir(dp))) {
+            if (de->d_name[0] == '.' || !has_theme_ext(de->d_name))
+                continue;
+            char *name = theme_name_from_file(de->d_name);
+            if (!name[0]) {
+                free(name);
+                continue;
+            }
+            int dup = 0;
+            for (size_t i = 0; i < n; i++) {
+                if (strcmp(list[i].name, name) == 0) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (dup) {
+                free(name);
+                continue;
+            }
+            char *path = NULL;
+            if (asprintf(&path, "%s/%s", dirs[d], de->d_name) < 0) {
+                free(name);
+                continue;
+            }
+            if (access(path, R_OK) != 0) {
+                free(path);
+                free(name);
+                continue;
+            }
+            if (n == cap) {
+                cap = cap ? cap * 2 : 8;
+                ThemeFile *nl = realloc(list, cap * sizeof(*nl));
+                if (!nl)
+                    abort();
+                list = nl;
+            }
+            list[n].name = name;
+            list[n].path = path;
+            n++;
+        }
+        closedir(dp);
+    }
+    theme_dirs_free(dirs, ndirs);
+    if (n > 1)
+        qsort(list, n, sizeof(*list), theme_file_cmp);
+    *count = n;
+    return list;
+}
+
+static void theme_files_free(ThemeFile *list, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        free(list[i].name);
+        free(list[i].path);
+    }
+    free(list);
+}
+
+static int find_theme_source(const char *query, char **out_name,
+                             char **out_path, int *in_user)
+{
+    *out_name = NULL;
+    *out_path = NULL;
+    *in_user = 0;
+    if (!query || !query[0])
+        return 0;
+    if (strchr(query, '/') || query[0] == '~') {
+        char *expanded = app_expand_path(query);
+        if (!expanded)
+            return 0;
+        if (access(expanded, R_OK) != 0) {
+            free(expanded);
+            return 0;
+        }
+        const char *base = strrchr(expanded, '/');
+        base = base ? base + 1 : expanded;
+        char *name = theme_name_from_file(base);
+        if (!name[0]) {
+            free(name);
+            free(expanded);
+            return 0;
+        }
+        char *udir = user_themes_dir();
+        *in_user = udir && path_under_dir(expanded, udir);
+        free(udir);
+        *out_name = name;
+        *out_path = expanded;
+        return 1;
+    }
+    char *wanted = theme_name_from_file(query);
+    if (!wanted[0]) {
+        free(wanted);
+        return 0;
+    }
+    size_t n = 0;
+    ThemeFile *files = scan_themes(&n);
+    int found = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (strcasecmp(files[i].name, wanted) == 0) {
+            *out_name = xstrdup0(files[i].name);
+            *out_path = xstrdup0(files[i].path);
+            char *udir = user_themes_dir();
+            *in_user = udir && path_under_dir(files[i].path, udir);
+            free(udir);
+            found = 1;
+            break;
+        }
+    }
+    theme_files_free(files, n);
+    free(wanted);
+    return found;
+}
+
+static int copy_file_replace(const char *src, const char *dst)
+{
+    size_t len = 0;
+    char *data = read_file(src, &len);
+    if (!data)
+        return -1;
+    char *tmp = NULL;
+    if (asprintf(&tmp, "%s.tmp.%ld", dst, (long)getpid()) < 0) {
+        free(data);
+        return -1;
+    }
+    FILE *fp = fopen(tmp, "wb");
+    if (!fp) {
+        free(tmp);
+        free(data);
+        return -1;
+    }
+    int bad = 0;
+    if (len && fwrite(data, 1, len, fp) != len)
+        bad = 1;
+    if (fflush(fp) != 0 || ferror(fp))
+        bad = 1;
+    if (fclose(fp) != 0)
+        bad = 1;
+    if (!bad && rename(tmp, dst) != 0)
+        bad = 1;
+    if (bad)
+        unlink(tmp);
+    free(tmp);
+    free(data);
+    return bad ? -1 : 0;
+}
+
+static int install_theme_file(const char *name, const char *src, int in_user,
+                              char **out_path)
+{
+    if (in_user) {
+        *out_path = xstrdup0(src);
+        return 0;
+    }
+    char *udir = user_themes_dir();
+    if (!udir)
+        return -1;
+    mkdir_p(udir);
+    char *target = NULL;
+    if (asprintf(&target, "%s/%s.yaml", udir, name) < 0)
+        target = NULL;
+    free(udir);
+    if (!target)
+        return -1;
+    if (copy_file_replace(src, target) != 0) {
+        free(target);
+        return -1;
+    }
+    *out_path = target;
+    return 0;
+}
+
+static int apply_theme_path(App *app, const char *path, const char *name,
+                            int save_config)
+{
+    Theme tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    char *err = NULL;
+    if (theme_load_yaml(&tmp, path, &err) != 0) {
+        fprintf(stderr, "ulisten: theme %s: %s\n", path,
+                err ? err : "failed to load");
+        free(err);
+        theme_free(&tmp);
+        return -2;
+    }
+    theme_free(&app->theme);
+    app->theme = tmp;
+    free(app->theme_path);
+    app->theme_path = xstrdup0(path);
+    file_stamp(path, &app->theme_stamp);
+    free(app->theme_name);
+    app->theme_name = name ? xstrdup0(name) : NULL;
+    app->theme_locked = 0;
+    app->dirty = 1;
+    if (save_config)
+        app_save_config(app);
+    return 0;
+}
+
+int app_select_theme(App *app, const char *name)
+{
+    if (!app || !name || !name[0])
+        return -1;
+    char *src = NULL, *norm = NULL;
+    int in_user = 0;
+    if (!find_theme_source(name, &norm, &src, &in_user))
+        return -1;
+    char *installed = NULL;
+    if (install_theme_file(norm, src, in_user, &installed) != 0) {
+        free(src);
+        free(norm);
+        return -2;
+    }
+    int rc = apply_theme_path(app, installed, norm, 1);
+    free(installed);
+    free(src);
+    free(norm);
+    return rc;
+}
+
+int app_list_themes(App *app, ThemeInfo **out, size_t *count)
+{
+    if (!out || !count)
+        return -1;
+    *out = NULL;
+    *count = 0;
+    size_t n = 0;
+    ThemeFile *files = scan_themes(&n);
+    ThemeInfo *infos = n ? calloc(n, sizeof(*infos)) : NULL;
+    if (n && !infos)
+        abort();
+    int has_active = app && app->theme_path &&
+                     access(app->theme_path, R_OK) == 0;
+    size_t active_len = 0;
+    char *active_data = has_active ? read_file(app->theme_path, &active_len)
+                                   : NULL;
+    for (size_t i = 0; i < n; i++) {
+        infos[i].name = xstrdup0(files[i].name);
+        int active = 0;
+        if (app && app->theme_name &&
+            strcmp(app->theme_name, files[i].name) == 0) {
+            active = 1;
+        } else if (has_active && active_data) {
+            if (strcmp(app->theme_path, files[i].path) == 0) {
+                active = 1;
+            } else {
+                size_t len = 0;
+                char *data = read_file(files[i].path, &len);
+                if (data && len == active_len &&
+                    memcmp(data, active_data, len) == 0)
+                    active = 1;
+                free(data);
+            }
+        }
+        if (!active && app && (!app->theme_name || !app->theme_name[0]) &&
+            !has_active && strcmp(files[i].name,
+                                  "gruvbox-material-dark-medium") == 0)
+            active = 1;
+        infos[i].active = active;
+    }
+    free(active_data);
+    theme_files_free(files, n);
+    *out = infos;
+    *count = n;
+    return 0;
+}
+
+void app_free_themes(ThemeInfo *themes, size_t count)
+{
+    if (!themes)
+        return;
+    for (size_t i = 0; i < count; i++)
+        free(themes[i].name);
+    free(themes);
+}
+
+const char *app_active_theme_name(App *app)
+{
+    return app ? app->theme_name : NULL;
+}
+
+static char *resolve_theme_path(App *app, const char *theme_path, int *locked)
+{
+    *locked = 0;
     const char *path = theme_path;
     if (!path) {
         const char *env = getenv("ULISTEN_THEME");
         if (env && env[0])
             path = env;
     }
-    if (path)
+    if (path) {
+        *locked = 1;
         return app_expand_path(path);
-    const char *xdg = getenv("XDG_CONFIG_HOME");
-    const char *home = getenv("HOME");
-    char *alloc = NULL;
-    if (xdg && xdg[0]) {
-        if (asprintf(&alloc, "%s/ulisten/theme.yaml", xdg) < 0)
-            alloc = NULL;
-    } else if (home && home[0]) {
-        if (asprintf(&alloc, "%s/.config/ulisten/theme.yaml", home) < 0)
-            alloc = NULL;
     }
-    return alloc;
+    if (app->theme_name && app->theme_name[0]) {
+        char *norm = NULL, *src = NULL;
+        int in_user = 0;
+        if (find_theme_source(app->theme_name, &norm, &src, &in_user)) {
+            free(app->theme_name);
+            app->theme_name = norm;
+            return src;
+        }
+        free(norm);
+        free(src);
+    }
+    char *dir = config_dir_path();
+    if (!dir)
+        return NULL;
+    char *theme = NULL;
+    if (asprintf(&theme, "%s/theme.yaml", dir) < 0)
+        theme = NULL;
+    free(dir);
+    return theme;
 }
 
 static void load_theme(App *app, const char *theme_path)
 {
-    char *path = resolve_theme_path(theme_path);
+    int locked = 0;
+    char *path = resolve_theme_path(app, theme_path, &locked);
+    app->theme_locked = locked;
     free(app->theme_path);
     app->theme_path = path;
+    theme_free(&app->theme);
+    theme_default(&app->theme);
     if (!path) {
         memset(&app->theme_stamp, 0, sizeof(app->theme_stamp));
         return;
@@ -1203,6 +1666,8 @@ void app_free(App *app)
     theme_free(&app->theme);
     free(app->theme_path);
     app->theme_path = NULL;
+    free(app->theme_name);
+    app->theme_name = NULL;
 }
 
 static void app_sync_player_tracks(App *app)
@@ -1803,6 +2268,26 @@ static void app_apply_config_values(App *app, const ConfigValues *v)
         ui_set_font_size(app, app->font_size);
         app->dirty = 1;
     }
+    if (!app->theme_locked) {
+        const char *want = (v->theme_name && v->theme_name[0])
+                               ? v->theme_name
+                               : NULL;
+        const char *have = (app->theme_name && app->theme_name[0])
+                               ? app->theme_name
+                               : NULL;
+        int changed = (want && (!have || strcmp(want, have) != 0)) ||
+                      (!want && have);
+        if (changed) {
+            if (want) {
+                app_select_theme(app, want);
+            } else {
+                free(app->theme_name);
+                app->theme_name = NULL;
+                load_theme(app, NULL);
+                app->dirty = 1;
+            }
+        }
+    }
 }
 
 /* Poll theme and config files for external edits (hot reload). */
@@ -1847,6 +2332,7 @@ static void app_watch_tick(App *app)
             config_read_file(path, &v);
             config_apply_env(&v);
             app_apply_config_values(app, &v);
+            config_free(&v);
         }
         free(path);
     }

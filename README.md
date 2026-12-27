@@ -30,8 +30,9 @@ vim-style playlist text editor.
 - Optional cava bar visualizer.
 - Streamer mode to hide sensitive URL arguments (tokens, query strings) from
   view.
-- Base16 YAML themes and config files that hot-reload, plus a right-click menu
-  for playback and settings.
+- Base16 YAML themes (including light themes like Arroz con Dulce), a
+  built-in theme switcher, and hot-reloading config files, plus a right-click
+  menu for playback and settings.
 - Fast startup — opens right away.
 
 ## Build
@@ -130,6 +131,7 @@ visualizer = off
 visualizer_fps = 60
 streamer_mode = on
 font_size = 14
+theme = base16-arroz-con-dulce
 ```
 
 Environment variables `ULISTEN_LYRICS=0`, `ULISTEN_COVER=0`,
@@ -206,8 +208,9 @@ editor uses vim modal editing and starts in NORMAL mode:
   `:next`/`:n`, `:prev`/`:previous`, `:playline` (entry at cursor),
   `:seek +5` / `:seek -5` / `:seek 12.5` (seconds),
   `:volume 50` / `:volume +5` / `:volume -5` / `:volume` (query),
-  `:repeat [on|off|toggle]` (repeat playlist), and
-  `:single [on|off|toggle]` (repeat current track). Error
+  `:repeat [on|off|toggle]` (repeat playlist),
+  `:single [on|off|toggle]` (repeat current track), and
+  `:theme NAME` (or `:theme` to list installed themes). Error
   messages stay in the top bar for 6 seconds; success messages for 2 seconds.
 
 Global shortcuts: `f`/`b` seek ±1s in NORMAL (ncmpcpp binds; `5f`/`5b` =
@@ -219,19 +222,28 @@ play/pause, `Ctrl+S` save, `Ctrl+Q` quit, `Alt+Left/Right` seek ±5s,
 current clipboard (including text copied from other apps) with vim placement. Mouse: click `prev`/`play`/`next`, click/drag in text,
 wheel scroll, right-click opens a flat context menu with `seek -5s`/`seek +5s`,
 `repeat`/`single` checkboxes, and `settings` (checkboxes for
-`lyrics`/`cover`/`visualizer`/`streamer mode` that edit the config file).
-`Esc`, a right-click, or a click outside closes the menu.
+`lyrics`/`cover`/`visualizer`/`streamer mode` that edit the config file, plus
+`theme >` with an installed-theme switcher). `Esc`, a right-click, or a click
+outside closes the menu.
 
 ### Themes
 
 Base16 YAML schemes (`palette` with `base00`..`base0F`, optional `scheme` or
 `name`, and `author`). The built-in default is **Gruvbox Material Dark, Medium**
 (from tinted-theming, also in `themes/gruvbox-material-dark-medium.yaml`).
-Load another with `--theme FILE`, `ULISTEN_THEME=FILE`, or place it at
-`~/.config/ulisten/theme.yaml`. More examples in `themes/`. The active theme
-file is watched and reloaded automatically when edited; if it is missing or
-malformed, ulisten falls back to the built-in default theme until the file is
-valid again.
+Bundled examples include the light **Arroz con Dulce** theme
+(`base16-arroz-con-dulce.yaml`), `base16-default-dark`, and
+`base16-default-light`.
+
+Installed themes are discovered in `~/.config/ulisten/themes/` and the bundled
+`share/ulisten/themes/` / repo `themes/` directories. Switch with the right-click
+menu (`settings` -> `theme`) or `:theme NAME` (`:theme` lists installed names).
+Selecting a theme installs a copy into `~/.config/ulisten/themes/`, applies it
+live, and writes `theme = NAME` to the config file. You can also load a file
+directly with `--theme FILE`, `ULISTEN_THEME=FILE`, or place it at
+`~/.config/ulisten/theme.yaml`. The active theme file is watched and reloaded
+automatically when edited; if it is missing or malformed, ulisten falls back to
+the built-in default theme until the file is valid again.
 
 Roles: base00 background, base01 top bar/playing line, base02 selection and
 dividers, base03 comments/dim text/mode label, base05 editor/status text,

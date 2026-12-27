@@ -25,6 +25,11 @@ typedef struct FileStamp {
     int64_t size;
 } FileStamp;
 
+typedef struct ThemeInfo {
+    char *name;
+    int active;
+} ThemeInfo;
+
 typedef struct App {
     TextBuffer text;
     M3uPlaylist *playlist;
@@ -77,6 +82,8 @@ typedef struct App {
     int ui_last_lyric_line;
 
     char *theme_path;
+    char *theme_name;
+    int theme_locked;
     FileStamp theme_stamp;
     FileStamp config_stamp;
     int64_t watch_next_ms;
@@ -103,6 +110,10 @@ int app_set_cover_enabled(App *app, int on);
 int app_set_visualizer_enabled(App *app, int on);
 int app_set_streamer_mode(App *app, int on);
 int app_save_config(App *app);
+int app_list_themes(App *app, ThemeInfo **out, size_t *count);
+void app_free_themes(ThemeInfo *themes, size_t count);
+int app_select_theme(App *app, const char *name);
+const char *app_active_theme_name(App *app);
 void app_play(App *app);
 void app_pause(App *app);
 void app_toggle_pause(App *app);
