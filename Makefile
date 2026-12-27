@@ -2,7 +2,7 @@ CC ?= cc
 PKG_CONFIG ?= pkg-config
 WAYLAND_SCANNER ?= wayland-scanner
 
-PKGS = wayland-client xkbcommon cairo pangocairo mpv yaml-0.1 dbus-1 libcurl json-c
+PKGS = wayland-client xkbcommon cairo pangocairo mpv yaml-0.1 dbus-1 libcurl json-c libjpeg
 
 CFLAGS ?= -O2 -g
 CFLAGS += -std=c11 -Wall -Wextra -Wpedantic -D_GNU_SOURCE -pthread -MMD -MP -Isrc -Ibuild/gen
@@ -23,7 +23,7 @@ TOPLEVEL_ICON_C := $(GEN)/xdg-toplevel-icon-v1-protocol.c
 
 APP_SRCS := src/main.c src/app.c src/m3u.c src/theme.c src/textbuf.c \
             src/player.c src/mpris.c src/scrobble.c src/lyrics.c src/visualizer.c \
-            src/wayland.c src/ui.c
+            src/cover.c src/wayland.c src/ui.c
 APP_OBJS := $(patsubst src/%.c,$(OBJ)/%.o,$(APP_SRCS))
 OBJS := $(APP_OBJS) $(OBJ)/xdg-shell-protocol.o $(OBJ)/xdg-toplevel-icon-v1-protocol.o
 

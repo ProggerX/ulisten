@@ -11,6 +11,7 @@ pkgs.mkShell {
     libxkbcommon
     cairo
     pango
+    libjpeg_turbo
     mpv
     libyaml
     dbus

@@ -65,6 +65,8 @@ typedef struct App {
     char *cover_file_path;
     char *cover_art_url;
     unsigned cover_seq;
+    uint64_t cover_req_id;
+    int cover_fetch_done;
 
     Lyrics lyrics;
     uint64_t lyrics_req_id;

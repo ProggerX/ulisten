@@ -26,7 +26,7 @@ vim-style playlist text editor.
 - Gapless libmpv playback with MPRIS controls and OpenSubsonic playback
   reporting.
 - Synced/plain lyrics (local `.lrc` sidecars, OpenSubsonic, LRCLIB) and cover
-  art in a resizable bottom pane.
+  art (embedded or OpenSubsonic `getCoverArt`) in a resizable bottom pane.
 - Optional cava bar visualizer.
 - Streamer mode to hide sensitive URL arguments (tokens, query strings) from
   view.
@@ -53,8 +53,8 @@ nix-shell --run 'make test'
 ```
 
 Elsewhere install the pkg-config deps: `wayland-client`, `xkbcommon`,
-`cairo`, `pangocairo`, `mpv`, `yaml-0.1`, `dbus-1`, `libcurl`, `json-c`, plus
-`wayland-scanner` and `wayland-protocols`, then run `make`.
+`cairo`, `pangocairo`, `mpv`, `yaml-0.1`, `dbus-1`, `libcurl`, `json-c`,
+`libjpeg`, plus `wayland-scanner` and `wayland-protocols`, then run `make`.
 `make install PREFIX=~/.local` installs the binary, example themes, the
 `ulisten.desktop` entry (`packaging/ulisten.desktop`), and the app icon
 `assets/ulisten.png` (into hicolor `256x256/apps`).
@@ -124,7 +124,10 @@ the config file are also picked up automatically while running.
 
 Embedded cover art from local files or HTTP streams is decoded by mpv
 (`audio-display=embedded-first`), drawn in the pane, and also exported as a PNG
-in `$XDG_RUNTIME_DIR` for MPRIS clients as `mpris:artUrl`.
+in `$XDG_RUNTIME_DIR` for MPRIS clients as `mpris:artUrl`. For OpenSubsonic
+`/rest/stream` URLs without embedded art, ulisten also fetches `getCoverArt`
+from the same server using the stream URL's auth parameters and `id`
+(PNG/JPEG decoded asynchronously).
 
 ### Visualizer
 

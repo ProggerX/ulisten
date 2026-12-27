@@ -114,8 +114,9 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   key and `#rrggbb` values). Roles: base00 bg,
   base01 top bar/playing line, base02 selection/dividers, base03 comments/
   mode, base05 text, base08 errors, base0B playing bar, base0D buttons/cursor.
-- `libcurl` and `json-c` are required for OpenSubsonic reporting and lyrics
-  fetching (see `shell.nix`/`flake.nix`).
+- `libcurl`, `json-c` and `libjpeg` are required for OpenSubsonic reporting,
+  lyrics fetching and OpenSubsonic cover art decoding (see
+  `shell.nix`/`flake.nix`).
 
 ## Repository constraints
 

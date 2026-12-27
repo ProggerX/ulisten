@@ -13,6 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "cover.h"
 #include "mpris.h"
 #include "player.h"
 #include "scrobble.h"
@@ -536,6 +537,8 @@ static void app_cover_clear(App *app)
     app->cover_art_url = NULL;
     app->cover_attempts = 0;
     app->cover_next_try_ms = 0;
+    app->cover_req_id = 0;
+    app->cover_fetch_done = 0;
 }
 
 static void app_set_cover(App *app, unsigned char *pixels, int w, int h)
@@ -577,6 +580,24 @@ static void app_set_cover(App *app, unsigned char *pixels, int w, int h)
 
 static void app_cover_tick(App *app)
 {
+    for (;;) {
+        uint64_t id = 0;
+        CoverImage img;
+        memset(&img, 0, sizeof(img));
+        if (!cover_fetch_poll(&id, &img))
+            break;
+        if (app->cover_req_id == id) {
+            app->cover_req_id = 0;
+            app->cover_fetch_done = 1;
+            if (app->cover_enabled && !app->cover_pixels && img.pixels) {
+                app_set_cover(app, img.pixels, img.width, img.height);
+                img.pixels = NULL;
+                img.width = 0;
+                img.height = 0;
+            }
+        }
+        cover_image_free(&img);
+    }
     if (!app->cover_enabled)
         return;
     if (!app->player || !app->current_url)
@@ -585,6 +606,11 @@ static void app_cover_tick(App *app)
         return;
     if (app->cover_pixels)
         return;
+    if (!app->cover_fetch_done && app->cover_req_id == 0) {
+        app->cover_req_id = cover_fetch_start(app->current_url);
+        if (app->cover_req_id == 0)
+            app->cover_fetch_done = 1;
+    }
     if (app->cover_attempts >= 15)
         return;
     int64_t now = app_now_ms();
@@ -665,6 +691,7 @@ int app_set_cover_enabled(App *app, int on)
     } else {
         app->cover_attempts = 0;
         app->cover_next_try_ms = 0;
+        app->cover_fetch_done = 0;
     }
     app->dirty = 1;
     return app_save_config(app);
@@ -882,7 +909,9 @@ static void cb_player_track(void *ud, int index, const char *url)
     }
     if (a->report_active)
         app_report_finish(a, app_report_natural_position(a, a->report_last_pos));
-    app_cover_clear(a);
+    int same_url = a->current_url && url && strcmp(a->current_url, url) == 0;
+    if (!same_url)
+        app_cover_clear(a);
     a->current_index = found;
     free(a->current_url);
     a->current_url = xstrdup0(a->playlist->entries[found].url);
@@ -1722,6 +1751,7 @@ static void app_apply_config_values(App *app, const ConfigValues *v)
         } else {
             app->cover_attempts = 0;
             app->cover_next_try_ms = 0;
+            app->cover_fetch_done = 0;
         }
         app->dirty = 1;
     }
