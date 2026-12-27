@@ -42,7 +42,7 @@ jobs:
             | while read -r p; do cp -v "$p"/* dist/; done
           nix build .#tarball --no-link --print-out-paths \
             | while read -r p; do cp -v "$p"/* dist/; done
-      - uses: actions/upload-artifact@v8
+      - uses: actions/upload-artifact@v7
         with:
           name: ulisten-${{ matrix.arch }}
           path: dist/*
