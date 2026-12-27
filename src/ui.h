@@ -4,10 +4,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define UI_FONT_SIZE_DEFAULT 11
+#define UI_FONT_SIZE_MIN 6
+#define UI_FONT_SIZE_MAX 40
+
 typedef struct App App;
 typedef struct Ui Ui;
 
 Ui *ui_new(App *app);
+void ui_set_font_size(App *app, int pt);
 void ui_free(Ui *ui);
 void ui_draw(App *app);
 void ui_handle_key(App *app, uint32_t keysym, const char *text, uint32_t mods, int pressed);

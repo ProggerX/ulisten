@@ -168,6 +168,7 @@ typedef struct ConfigValues {
     int visualizer_enabled;
     int visualizer_fps;
     int streamer_mode;
+    int font_size;
 } ConfigValues;
 
 static void config_defaults(ConfigValues *v)
@@ -177,6 +178,7 @@ static void config_defaults(ConfigValues *v)
     v->visualizer_enabled = 1;
     v->visualizer_fps = VISUALIZER_DEFAULT_FPS;
     v->streamer_mode = 0;
+    v->font_size = UI_FONT_SIZE_DEFAULT;
 }
 
 static void config_read_file(const char *path, ConfigValues *v)
@@ -223,6 +225,12 @@ static void config_read_file(const char *path, ConfigValues *v)
                         v->visualizer_fps = fps;
                 } else if (strcasecmp(key, "streamer_mode") == 0 && b >= 0)
                     v->streamer_mode = b;
+                else if (strcasecmp(key, "font_size") == 0) {
+                    int size;
+                    if (parse_int_setting(val, UI_FONT_SIZE_MIN,
+                                          UI_FONT_SIZE_MAX, &size))
+                        v->font_size = size;
+                }
             }
         }
         p = nl ? nl + 1 : NULL;
@@ -263,6 +271,12 @@ static void config_apply_env(ConfigValues *v)
         if (b >= 0)
             v->streamer_mode = b;
     }
+    env = getenv("ULISTEN_FONT_SIZE");
+    if (env && env[0]) {
+        int size;
+        if (parse_int_setting(env, UI_FONT_SIZE_MIN, UI_FONT_SIZE_MAX, &size))
+            v->font_size = size;
+    }
 }
 
 static void load_config(App *app)
@@ -277,6 +291,7 @@ static void load_config(App *app)
     app->visualizer_enabled = v.visualizer_enabled;
     app->visualizer_fps = v.visualizer_fps;
     app->streamer_mode = v.streamer_mode;
+    app->font_size = v.font_size;
     if (path)
         file_stamp(path, &app->config_stamp);
     free(path);
@@ -345,7 +360,7 @@ int app_save_config(App *app)
     char *out = NULL;
     size_t olen = 0, ocap = 0;
     int seen_lyrics = 0, seen_cover = 0, seen_visualizer = 0;
-    int seen_visualizer_fps = 0, seen_streamer_mode = 0;
+    int seen_visualizer_fps = 0, seen_streamer_mode = 0, seen_font_size = 0;
     char *p = data;
     while (p && *p) {
         char *nl = strchr(p, '\n');
@@ -405,6 +420,13 @@ int app_save_config(App *app)
                     buf_append_str(&out, &olen, &ocap, "\n");
                     seen_streamer_mode = 1;
                     handled = 1;
+                } else if (strcasecmp(key, "font_size") == 0) {
+                    char num[32];
+                    snprintf(num, sizeof(num), "font_size = %d\n",
+                             app->font_size);
+                    buf_append_str(&out, &olen, &ocap, num);
+                    seen_font_size = 1;
+                    handled = 1;
                 }
             }
         }
@@ -443,6 +465,11 @@ int app_save_config(App *app)
         buf_append_str(&out, &olen, &ocap,
                        app->streamer_mode ? "on" : "off");
         buf_append_str(&out, &olen, &ocap, "\n");
+    }
+    if (!seen_font_size) {
+        char num[32];
+        snprintf(num, sizeof(num), "font_size = %d\n", app->font_size);
+        buf_append_str(&out, &olen, &ocap, num);
     }
 
     FILE *fp = fopen(path, "wb");
@@ -1769,6 +1796,11 @@ static void app_apply_config_values(App *app, const ConfigValues *v)
     }
     if (v->streamer_mode != app->streamer_mode) {
         app->streamer_mode = v->streamer_mode;
+        app->dirty = 1;
+    }
+    if (v->font_size != app->font_size) {
+        app->font_size = v->font_size;
+        ui_set_font_size(app, app->font_size);
         app->dirty = 1;
     }
 }

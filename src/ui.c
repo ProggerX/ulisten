@@ -15,7 +15,7 @@
 #include "visualizer.h"
 #include "wayland.h"
 
-#define UI_FONT "monospace 11"
+#define UI_FONT "monospace"
 #define BTN_LEFT 0x110
 #define BTN_RIGHT 0x111
 
@@ -70,6 +70,7 @@ struct Ui {
     PangoContext *pctx;
     PangoFontDescription *font;
     PangoLayout *layout;
+    int font_size;
     int line_h;
     int char_w;
     int bar_h;
@@ -855,6 +856,21 @@ static void clear_lyric_cache(Ui *ui)
     ui->lyric_lay_pt = 0;
 }
 
+static void apply_font_metrics(Ui *ui)
+{
+    pango_font_description_set_size(ui->font, ui->font_size * PANGO_SCALE);
+    pango_layout_set_font_description(ui->layout, ui->font);
+    PangoFontMetrics *metrics =
+        pango_context_get_metrics(ui->pctx, ui->font, NULL);
+    int lh = PANGO_PIXELS(pango_font_metrics_get_height(metrics));
+    int cw = PANGO_PIXELS(pango_font_metrics_get_approximate_digit_width(metrics));
+    pango_font_metrics_unref(metrics);
+    ui->line_h = lh > 0 ? lh : 16;
+    ui->char_w = cw > 0 ? cw : 8;
+    ui->bar_h = ui->line_h + 4;
+    ui->editor_top = ui->bar_h + 3;
+}
+
 void ui_free(Ui *ui)
 {
     if (!ui)
@@ -889,25 +905,38 @@ Ui *ui_new(App *app)
     }
     ui->font = pango_font_description_from_string(UI_FONT);
     ui->layout = pango_layout_new(ui->pctx);
-    pango_layout_set_font_description(ui->layout, ui->font);
-
-    PangoFontMetrics *metrics = pango_context_get_metrics(ui->pctx, ui->font, NULL);
-    int lh = PANGO_PIXELS(pango_font_metrics_get_height(metrics));
-    int cw = PANGO_PIXELS(pango_font_metrics_get_approximate_digit_width(metrics));
-    pango_font_metrics_unref(metrics);
-    ui->line_h = lh > 0 ? lh : 16;
-    ui->char_w = cw > 0 ? cw : 8;
-    ui->bar_h = ui->line_h + 4;
-    ui->editor_top = ui->bar_h + 3;
+    ui->font_size = UI_FONT_SIZE_DEFAULT;
+    if (app && app->font_size >= UI_FONT_SIZE_MIN &&
+        app->font_size <= UI_FONT_SIZE_MAX)
+        ui->font_size = app->font_size;
+    apply_font_metrics(ui);
     ui->margin = 4;
     ui->pane_height = 180.0;
     ui->lyrics_font = pango_font_description_from_string(UI_FONT);
     ui->lyrics_layout = pango_layout_new(ui->pctx);
     pango_layout_set_font_description(ui->lyrics_layout, ui->lyrics_font);
-    ui->lyrics_pt = 11;
+    ui->lyrics_pt = 0;
     ui->ensure_cursor = 1;
     ui->clipboard_stale = 1;
     return ui;
+}
+
+void ui_set_font_size(App *app, int pt)
+{
+    if (!app || !app->ui)
+        return;
+    Ui *ui = app->ui;
+    if (pt < UI_FONT_SIZE_MIN)
+        pt = UI_FONT_SIZE_MIN;
+    if (pt > UI_FONT_SIZE_MAX)
+        pt = UI_FONT_SIZE_MAX;
+    if (ui->font_size == pt)
+        return;
+    ui->font_size = pt;
+    apply_font_metrics(ui);
+    clear_lyric_cache(ui);
+    ui->ensure_cursor = 1;
+    app->dirty = 1;
 }
 
 void ui_ensure_cursor(App *app)

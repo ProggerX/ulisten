@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+if [ -z "${APPDIR:-}" ]; then
+  case "$0" in
+    */*) _dir=${0%/*} ;;
+    *) _dir=. ;;
+  esac
+  APPDIR=$(CDPATH= cd -P "$_dir" && pwd)
+fi
+
+export FONTCONFIG_FILE="$APPDIR/usr/etc/fonts/fonts.conf"
+export SSL_CERT_FILE="$APPDIR/usr/etc/ssl/certs/ca-bundle.crt"
+export CURL_CA_BUNDLE="$APPDIR/usr/etc/ssl/certs/ca-bundle.crt"
+
+if [ -d "$APPDIR/usr/lib/spa-0.2" ]; then
+  export SPA_PLUGIN_DIR="$APPDIR/usr/lib/spa-0.2"
+fi
+if [ -d "$APPDIR/usr/lib/pipewire-0.3" ]; then
+  export PIPEWIRE_MODULE_DIR="$APPDIR/usr/lib/pipewire-0.3"
+fi
+if [ -d "$APPDIR/usr/lib/alsa-lib" ]; then
+  export ALSA_PLUGIN_DIR="$APPDIR/usr/lib/alsa-lib"
+fi
+
+exec "$APPDIR/usr/lib/@LOADER@" --library-path "$APPDIR/usr/lib" \
+  "$APPDIR/usr/bin/ulisten" "$@"

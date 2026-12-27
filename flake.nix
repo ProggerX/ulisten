@@ -46,7 +46,8 @@
               let
                 base = baseNameOf (toString path);
               in
-              base != "build" && base != "result";
+              base != "build" && base != "result"
+              && !(pkgs.lib.hasPrefix "result-" base);
           };
           common = {
             inherit nativeBuildInputs buildInputs src;
@@ -72,11 +73,16 @@
               };
             }
           );
+          portable = import ./packaging/portable.nix {
+            inherit pkgs ulisten;
+            version = ulisten.version;
+          };
         in
         {
           packages = {
             inherit ulisten;
             default = ulisten;
+            inherit (portable) appimage tarball portable;
           };
 
           apps.default = {

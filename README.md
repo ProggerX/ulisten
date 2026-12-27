@@ -63,6 +63,24 @@ The desktop entry sets `Icon=ulisten` and `StartupWMClass=ulisten`; on Wayland
 the client advertises the `ulisten` icon via `xdg-toplevel-icon-v1` (icon name
 and pixel buffer) when the compositor supports it.
 
+### Self-contained builds
+
+The flake also builds portable, fully self-contained packages that bundle the
+glibc loader, shared libraries, fonts, CA certificates and audio backend
+plugins:
+
+```sh
+nix build .#appimage   # -> result/ulisten-0.1.0-x86_64.AppImage
+nix build .#tarball    # -> result/ulisten-0.1.0-x86_64.tar.gz
+nix build .#portable   # AppDir tree
+```
+
+The tarball extracts and runs directly with `./ulisten`; the AppImage runs
+directly on systems with FUSE or via `--appimage-extract-and-run`. Both still
+need a Wayland compositor and an audio server/device at runtime. Pushing a
+`v*` tag (or manually running the GitHub Actions workflow) builds x86_64 and
+aarch64 artifacts and attaches them to a GitHub Release.
+
 ## Usage
 
 ```sh
@@ -108,11 +126,15 @@ cover = off
 visualizer = off
 visualizer_fps = 60
 streamer_mode = on
+font_size = 14
 ```
 
 Environment variables `ULISTEN_LYRICS=0`, `ULISTEN_COVER=0`,
-`ULISTEN_VISUALIZER=0`, `ULISTEN_VISUALIZER_FPS=60` and
-`ULISTEN_STREAMER_MODE=1` override the config file. If both lyrics and cover are disabled, the bottom pane is hidden entirely
+`ULISTEN_VISUALIZER=0`, `ULISTEN_VISUALIZER_FPS=60`,
+`ULISTEN_STREAMER_MODE=1` and `ULISTEN_FONT_SIZE=14` override the config file.
+`font_size` sets the playlist/UI font size in points (default `11`, clamped to
+`6..40`); lyrics sizing remains adaptive to the bottom pane height. Changes
+hot-reload live. If both lyrics and cover are disabled, the bottom pane is hidden entirely
 and the playlist uses the full window. Streamer mode (`streamer_mode = on`)
 protects sensitive URL arguments (tokens, credentials, query strings) from
 shoulder-surfing and screenshots: non-comment URLs are displayed up to `?`
