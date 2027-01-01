@@ -16,6 +16,17 @@ Minimal music player for M3U playlists: C, raw Wayland with software rendering
 (wl_shm + Cairo/Pango), libmpv audio, MPRIS control, base16 YAML themes, and a
 vim-style playlist text editor.
 
+Source: <https://git.ghc.su/proggerx/ulisten> — site:
+<https://proggerx.page.ghc.su/ulisten/>
+
+## Screenshots
+
+![ulisten playing a playlist with synced lyrics, cover art and the visualizer](assets/screenshots/main.png)
+
+| Light theme (Arroz con Dulce) | Right-click settings menu |
+| --- | --- |
+| ![ulisten with the light Arroz con Dulce theme](assets/screenshots/light.png) | ![ulisten right-click settings menu](assets/screenshots/menu.png) |
+
 ## Features
 
 - Minimal, flat Wayland UI with software rendering — no toolkit in sight.
@@ -234,6 +245,8 @@ Base16 YAML schemes (`palette` with `base00`..`base0F`, optional `scheme` or
 Bundled examples include the light **Arroz con Dulce** theme
 (`base16-arroz-con-dulce.yaml`), `base16-default-dark`, and
 `base16-default-light`.
+
+![ulisten theme switcher](assets/screenshots/themes.png)
 
 Installed themes are discovered in `~/.config/ulisten/themes/` and the bundled
 `share/ulisten/themes/` / repo `themes/` directories. Switch with the right-click
