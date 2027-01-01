@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="darkreader-lock">
+<meta name="description" content="ulisten — minimal flat M3U music player for Wayland: C, raw Wayland, Cairo/Pango, libmpv, MPRIS, base16 themes and vim-style playlist editing.">
+<title>ulisten — minimal M3U music player</title>
+<style>
+  :root {
+    --bg: #292828;
+    --panel: #32302f;
+    --line: #504945;
+    --dim: #665c54;
+    --muted: #bdae93;
+    --text: #ddc7a1;
+    --bright: #fbf1c7;
+    --red: #ea6962;
+    --yellow: #d8a657;
+    --green: #a9b665;
+    --blue: #7daea3;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: ui-monospace, "JetBrains Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover, a:focus { color: var(--bright); text-decoration: underline; }
+  code { color: var(--yellow); font: inherit; }
+  .bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    padding: 5px 10px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+  }
+  .bar .brand { color: var(--blue); font-weight: 700; }
+  .bar nav { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  .bar .mode { margin-left: auto; color: var(--dim); font-size: 12px; text-transform: uppercase; }
+  main { max-width: 1000px; margin: 0 auto; padding: 12px 10px 16px; }
+  .intro { display: flex; align-items: center; gap: 12px; }
+  .intro img { width: 72px; height: 72px; border: 1px solid var(--line); }
+  .intro h1 { margin: 0 0 2px; font-size: 24px; line-height: 1.2; color: var(--bright); }
+  .intro p { margin: 0; }
+  .warn {
+    margin: 10px 0 0;
+    padding: 6px 8px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-left: 2px solid var(--red);
+    color: var(--muted);
+  }
+  .warn strong { color: var(--red); }
+  h2 {
+    margin: 16px 0 6px;
+    padding-bottom: 2px;
+    font-size: 15px;
+    color: var(--green);
+    border-bottom: 1px solid var(--line);
+  }
+  p { margin: 4px 0; }
+  figure { margin: 0 0 8px; }
+  figure:last-child { margin-bottom: 0; }
+  img.shot { display: block; width: 100%; height: auto; border: 1px solid var(--line); }
+  figcaption { margin-top: 2px; color: var(--dim); font-size: 12px; }
+  .shots, .split { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
+  .features { margin: 4px 0 0; padding-left: 18px; columns: 2; column-gap: 24px; }
+  .features li { margin: 0 0 4px; break-inside: avoid; }
+  .features li::marker { color: var(--green); }
+  table { width: 100%; margin: 4px 0 0; border-collapse: collapse; }
+  th, td { padding: 4px 6px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { width: 88px; background: var(--panel); color: var(--dim); font-weight: 400; }
+  pre {
+    margin: 4px 0 8px;
+    padding: 7px 9px;
+    overflow-x: auto;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    color: var(--text);
+  }
+  footer {
+    margin-top: 16px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+  }
+  footer p { margin: 0 0 2px; }
+  @media (max-width: 700px) {
+    .shots, .split { grid-template-columns: 1fr; }
+    .features { columns: 1; }
+    .intro { align-items: flex-start; }
+    th { width: 72px; }
+  }
+</style>
+</head>
+<body>
+<header class="bar">
+  <span class="brand">ulisten</span>
+  <nav>
+    <a href="#screenshots">screenshots</a>
+    <a href="#features">features</a>
+    <a href="#themes">themes</a>
+    <a href="#controls">controls</a>
+    <a href="#build">build</a>
+  </nav>
+  <span class="mode">wayland</span>
+</header>
+
+<main>
+  <section class="intro">
+    <img src="assets/ulisten.png" alt="ulisten icon" width="72" height="72">
+    <div>
+      <h1>ulisten</h1>
+      <p>Minimal music player for M3U playlists: C, raw Wayland with software rendering (wl_shm + Cairo/Pango), libmpv audio, MPRIS control, base16 YAML themes, and a vim-style playlist text editor.</p>
+    </div>
+  </section>
+
+  <p class="warn"><strong>vibecoded slop.</strong> This project was generated almost entirely by an AI coding agent with minimal human review. Expect sloppy code, missing edge cases, bugs, security issues, and questionable design decisions. Read, audit, and test everything before trusting it.</p>
+
+  <section id="screenshots">
+    <h2>screenshots</h2>
+    <figure>
+      <a href="assets/screenshots/main.png"><img class="shot" src="assets/screenshots/main.png" alt="ulisten playing a playlist with synced lyrics, cover art and the visualizer"></a>
+      <figcaption>playlist editor, synced lyrics, half-transparent cover art and optional cava visualizer</figcaption>
+    </figure>
+    <div class="shots">
+      <figure>
+        <a href="assets/screenshots/light.png"><img class="shot" src="assets/screenshots/light.png" alt="ulisten with the light Arroz con Dulce theme"></a>
+        <figcaption>light theme — Arroz con Dulce</figcaption>
+      </figure>
+      <figure>
+        <a href="assets/screenshots/menu.png"><img class="shot" src="assets/screenshots/menu.png" alt="ulisten flat right-click settings menu"></a>
+        <figcaption>flat right-click settings menu</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="features">
+    <h2>features</h2>
+    <ul class="features">
+      <li>Minimal, flat Wayland UI with software rendering — no toolkit in sight.</li>
+      <li>Vim-style playlist editing with VISUAL/VLINE, shared system clipboard, ex commands and mouse selection.</li>
+      <li>M3U stays the source of truth: drop or paste playlists, edit metadata and stream headers, and use <code>~</code> paths.</li>
+      <li>Gapless libmpv playback with MPRIS controls and OpenSubsonic playback reporting.</li>
+      <li>Synced/plain lyrics (local <code>.lrc</code> sidecars, OpenSubsonic, LRCLIB) and cover art in a resizable bottom pane.</li>
+      <li>Optional cava bar visualizer.</li>
+      <li>Streamer mode hides sensitive URL arguments (tokens, query strings) from view.</li>
+      <li>Base16 YAML themes (including the light Arroz con Dulce theme), a built-in theme switcher, hot-reloading config files, and a flat right-click menu.</li>
+      <li>Fast startup — opens right away.</li>
+    </ul>
+  </section>
+
+  <section id="themes">
+    <h2>themes</h2>
+    <div class="split">
+      <div>
+        <p>Base16 YAML schemes with <code>base00</code>..<code>base0F</code>. The built-in default is <strong>Gruvbox Material Dark, Medium</strong>; bundled examples include the light <strong>Arroz con Dulce</strong>, default dark and default light.</p>
+        <p>Switch with the right-click menu or <code>:theme NAME</code> (<code>:theme</code> lists installed themes). Active theme files and config are hot-reloaded; load a file directly with <code>--theme FILE</code> or <code>ULISTEN_THEME</code>.</p>
+        <p>Roles: base00 background, base01 top bar/playing line, base02 selection/dividers, base03 comments/dim text/mode label, base05 editor/status text, base08 errors, base0B playing indicator, base0D buttons/cursor.</p>
+      </div>
+      <figure>
+        <a href="assets/screenshots/themes.png"><img class="shot" src="assets/screenshots/themes.png" alt="ulisten theme switcher menu"></a>
+        <figcaption>theme switcher menu</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="controls">
+    <h2>controls</h2>
+    <table>
+      <tr>
+        <th>normal</th>
+        <td><code>h j k l</code>, <code>w B e</code>, <code>0 ^ $</code>, <code>gg G</code>, counts (<code>3j</code>); <code>i a I A o O</code>; <code>v V</code>; <code>y yy d dd dw D p P x X</code>; <code>u</code>/<code>Ctrl+R</code>; <code>:</code> commands. Starts in NORMAL mode.</td>
+      </tr>
+      <tr>
+        <th>playback</th>
+        <td><code>Space</code> play/pause; <code>&lt;</code>/<code>&gt;</code> previous/next; <code>f</code>/<code>b</code> seek ±1s (counts work: <code>5f</code> = +5s); <code>r</code> repeat playlist; <code>s</code>/<code>Y</code> single repeat; <code>Ctrl+Enter</code> play entry at cursor. <code>REPEAT</code>/<code>SINGLE</code> flags appear in the top-right header and MPRIS <code>LoopStatus</code> stays in sync.</td>
+      </tr>
+      <tr>
+        <th>command</th>
+        <td><code>:w</code>, <code>:w FILE</code>, <code>:q</code>, <code>:q!</code>, <code>:wq</code>, <code>:x</code>, <code>:e FILE</code>, <code>:N</code>, <code>:$</code>; <code>:play</code>, <code>:pause</code>, <code>:toggle</code>, <code>:stop</code>, <code>:next</code>, <code>:prev</code>, <code>:playline</code>, <code>:seek +SEC</code>, <code>:volume [N]</code>, <code>:repeat [on|off|toggle]</code>, <code>:single [on|off|toggle]</code>, <code>:theme NAME</code>.</td>
+      </tr>
+      <tr>
+        <th>global</th>
+        <td><code>Ctrl+V</code> paste in every mode; <code>Ctrl+C</code>/<code>Ctrl+X</code> copy/cut selection; <code>Ctrl+A</code> select all; <code>Ctrl+S</code> save; <code>Ctrl+Q</code> quit; <code>Ctrl+P</code> play/pause; <code>Alt+Left/Right</code> seek ±5s; <code>Alt+Up/Down</code> volume.</td>
+      </tr>
+      <tr>
+        <th>mouse</th>
+        <td>Click <code>prev</code>/<code>play</code>/<code>next</code>; click/drag text; wheel scroll; right-click opens the flat menu with seek, repeat/single, settings (lyrics, cover, visualizer, streamer mode) and theme switcher.</td>
+      </tr>
+      <tr>
+        <th>mpris</th>
+        <td><code>org.mpris.MediaPlayer2.ulisten</code> on the session bus, e.g. <code>playerctl -p ulisten play</code>, <code>playerctl -p ulisten metadata</code>, <code>playerctl -p ulisten next</code>.</td>
+      </tr>
+    </table>
+  </section>
+
+  <section id="build">
+    <h2>build</h2>
+<pre>nix build              # -&gt; ./result/bin/ulisten
+nix run . -- --help
+nix develop            # dev shell with make, pkg-config and all deps
+nix flake check        # builds the package and runs the unit tests
+
+nix-shell --run 'make -j4'
+nix-shell --run 'make test'</pre>
+    <p>Pushing a <code>v*</code> tag builds x86_64/aarch64 AppImage and self-contained tarball artifacts. Elsewhere install pkg-config deps (<code>wayland-client</code>, <code>xkbcommon</code>, <code>cairo</code>, <code>pangocairo</code>, <code>mpv</code>, <code>yaml-0.1</code>, <code>dbus-1</code>, <code>libcurl</code>, <code>json-c</code>, <code>libjpeg</code>, <code>wayland-scanner</code>, <code>wayland-protocols</code>) and run <code>make</code>.</p>
+    <h2>config</h2>
+    <p><code>$XDG_CONFIG_HOME/ulisten/config</code> (or <code>~/.config/ulisten/config</code>), hot-reloaded live:</p>
+<pre>lyrics = on
+cover = on
+visualizer = off
+visualizer_fps = 60
+streamer_mode = off
+font_size = 14
+theme = base16-arroz-con-dulce</pre>
+    <p>Environment overrides: <code>ULISTEN_LYRICS</code>, <code>ULISTEN_COVER</code>, <code>ULISTEN_VISUALIZER</code>, <code>ULISTEN_VISUALIZER_FPS</code>, <code>ULISTEN_STREAMER_MODE</code>, <code>ULISTEN_FONT_SIZE</code>, <code>ULISTEN_THEME</code>, <code>ULISTEN_AO</code> (e.g. <code>null</code> for headless/no sound), <code>ULISTEN_CAVA</code>, <code>ULISTEN_LRCLIB_URL</code>. Lyrics and cover can be disabled independently; if both are off the bottom pane is hidden.</p>
+  </section>
+
+  <footer>
+    <p>source: <a href="https://git.ghc.su/proggerx/ulisten">git.ghc.su/proggerx/ulisten</a> · mirror: <a href="https://github.com/ProggerX/ulisten">github.com/ProggerX/ulisten</a> · page: <a href="https://proggerx.page.ghc.su/ulisten/">proggerx.page.ghc.su/ulisten/</a></p>
+    <p>static <code>index.html</code> on the orphan <code>pages</code> branch · files served as-is, no build step, no tracking, no gradients.</p>
+  </footer>
+</main>
+</body>
+</html>
