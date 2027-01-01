@@ -2811,6 +2811,9 @@ static void handle_normal_key(App *app, uint32_t keysym, const char *text, uint3
         app_toggle_repeat(app);
         return;
     case XKB_KEY_s:
+        take_count(ui);
+        app_stop(app);
+        return;
     case XKB_KEY_Y:
         take_count(ui);
         app_toggle_single(app);

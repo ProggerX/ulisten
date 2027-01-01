@@ -204,8 +204,8 @@ editor uses vim modal editing and starts in NORMAL mode:
   (`3j`), `i a I A o O`, `v V`, `y yy`, `d dd dw D`, `p P`, `x X`, `u`,
   `Ctrl+R`, `:` commands. Playback: `Space` play/pause, `<`/`>` prev/next
   track, `f`/`b` seek forward/backward by 1s (counts work: `5f` = +5s,
-  `5b` = -5s), `r` toggle repeat-playlist, `s` (or `Y`) toggle single-track
-  repeat, `Ctrl+Enter` play entry at cursor. Active repeat modes are shown
+  `5b` = -5s), `s` stop playback, `r` toggle repeat-playlist, `Y` toggle
+  single-track repeat, `Ctrl+Enter` play entry at cursor. Active repeat modes are shown
   as colored `REPEAT` / `SINGLE` flags in the top-right header; MPRIS
   `LoopStatus` (`None`/`Playlist`/`Track`) is kept in sync.
 - **INSERT**: type text; `Esc` returns to NORMAL.

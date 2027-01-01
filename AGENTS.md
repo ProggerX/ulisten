@@ -127,10 +127,10 @@ Headless runtime checks need a Wayland compositor and session bus. Set
   flat UI.
 - Starts in vim NORMAL mode, so plain letters are commands until `i`/`a`/etc.
   `Ctrl+V` paste stays global across modes so pasting M3Us is one step.
-  `Space` toggles play/pause and `<` / `>` go previous/next track in NORMAL;
-  `r` toggles repeat-playlist and `s`/`Y` toggles single-track repeat (shown
-  as colored `REPEAT`/`SINGLE` flags in the top-right header;
-  `:repeat`/`:single [on|off|toggle]` too).
+  `Space` toggles play/pause, `s` stops playback and `<` / `>` go
+  previous/next track in NORMAL; `r` toggles repeat-playlist and `Y` toggles
+  single-track repeat (shown as colored `REPEAT`/`SINGLE` flags in the
+  top-right header; `:repeat`/`:single [on|off|toggle]` too).
   Playback repeat uses mpv `loop-playlist=inf` / `loop-file=inf` for gapless
   looping; single-loop reportPlayback restarts are detected by a time-pos
   wrap in `app_report_tick`. MPRIS `LoopStatus` is synced.
